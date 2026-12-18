@@ -31,7 +31,7 @@ git clone https://github.com/hassan-hamadi/clean-agents.git && ./clean-agents/in
 git clone https://github.com/hassan-hamadi/clean-agents.git; .\clean-agents\install.ps1
 ```
 
-Both wrappers resolve the cloned `clean-agents` directory from their own script path while keeping your current directory as the default target for project-scoped installs. If you select **Symlink** mode, keep the cloned `clean-agents` directory in place so future `git pull` updates apply live; pick **Copy** mode for standalone files or Windows setups without symlink privileges.
+Both wrappers resolve the cloned `clean-agents` directory from their own script path while keeping your current directory as the default target for project-scoped installs. If you select **Symlink** mode, keep the cloned `clean-agents` directory in place so future `git pull` updates apply live; pick **Copy** mode for standalone files or Windows setups without symlink privileges. Skill folders that Antigravity reads always get copies, even in Symlink mode, so run `--update` after `git pull` to refresh them.
 
 ### Common Commands
 
@@ -47,7 +47,7 @@ Run these from inside your cloned `clean-agents` directory (or via `./clean-agen
 # Windows PowerShell equivalent
 .\install.ps1 -Update
 
-# Audit installed paths, broken symlinks, duplicate skills, and Codex/Claude budgets (read-only)
+# Audit installed paths, broken symlinks, stale skill copies, duplicate skills, and Codex/Claude budgets (read-only)
 ./install.sh --doctor
 
 # Non-interactive project install using a 1-line '@AGENTS.md' pointer in CLAUDE.md
@@ -66,7 +66,7 @@ The interactive installer prompts for key decisions, prints an explicit pre-appl
 
 1. **Target agents (multi-select):** Antigravity, Claude Code, Codex, Cursor, Gemini CLI, T3 Code, and Project-local (`.agents/`).
 2. **Scope:** Global (user home) or Project repository.
-3. **Skill install mode:** Symlink (live updates) or Copy (standalone files; graceful fallback/prompt if Windows lacks symlink privileges).
+3. **Skill install mode:** Symlink (live updates) or Copy (standalone files; graceful fallback/prompt if Windows lacks symlink privileges). Antigravity skill folders always get copies (see the Antigravity row below).
 4. **Existing rule file handling:** Inject/update inside managed markers (`<!-- BEGIN CLEAN-AGENTS -->` ... `<!-- END CLEAN-AGENTS -->`) so your own rules stay intact, or Overwrite (with optional `.bak` backup). When installing for **Claude Code** at project scope (or alongside a sibling `AGENTS.md`), you can choose a 1-line `@AGENTS.md` pointer at the top of `CLAUDE.md` (`--claude-pointer`) instead of duplicating full rules.
 5. **Skill selection:** All 8 skills (tracks newly added skills on `--update`) or individual toggles.
 6. **Policy toggles:**
@@ -93,7 +93,7 @@ The installer uses verified global and project paths and warns before writing wh
 
 | Target | Global rules | Global skills | Project rules | Project skills | Notes |
 |---|---|---|---|---|---|
-| **Antigravity** | `~/.gemini/AGENTS.md` | `~/.gemini/config/skills/` | `AGENTS.md` | `.agents/skills/` | Also reads `~/.gemini/GEMINI.md`. Native `agy` also scans `~/.agents/skills/`, but T3 Code's Antigravity provider lists only `~/.gemini/config/skills/`, so the installer always links skills there. If paired with Gemini CLI, the installer offers a single shared `GEMINI.md` to avoid loading rules twice. |
+| **Antigravity** | `~/.gemini/AGENTS.md` | `~/.gemini/config/skills/` | `AGENTS.md` | `.agents/skills/` | Also reads `~/.gemini/GEMINI.md`. Native `agy` also scans `~/.agents/skills/`, but T3 Code's Antigravity provider lists only `~/.gemini/config/skills/`, so the installer always installs skills there. Antigravity resolves symlinks before its workspace boundary check and refuses skills linked into a repo outside the active workspace, so its skill folders get copies even in Symlink mode; `--update` refreshes them and `--doctor` flags stale copies. If paired with Gemini CLI, the installer offers a single shared `GEMINI.md` to avoid loading rules twice. |
 | **Claude Code** | `~/.claude/CLAUDE.md` | `~/.claude/skills/` | `CLAUDE.md` | `.claude/skills/` | Uses `CLAUDE.md` and `.claude/skills/` natively. Supports `--claude-pointer` to prepend a 1-line `@AGENTS.md` pointer at the top of project `CLAUDE.md` instead of duplicating rules. |
 | **Codex** | `~/.codex/AGENTS.md` | `~/.agents/skills/` | `AGENTS.md` | `.agents/skills/` | Follows the open `~/.agents/skills/` path (also checks legacy `~/.codex/skills/`). Shares one cumulative 32 KiB `AGENTS.md` chain across global, root, and nested files. |
 | **Cursor** | Cursor Settings > Rules (UI) | `~/.cursor/skills/` | `AGENTS.md` | `.cursor/skills/` | Global User Rules live in Cursor's UI rather than a plain disk file (use `--print-rules` to copy them, or install per project). Cursor also scans `~/.agents/skills/`, `~/.claude/skills/`, and `~/.codex/skills/`; the installer warns on overlaps and offers automatic deduplication. |

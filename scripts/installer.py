@@ -83,6 +83,9 @@ class TargetPlan:
     rule_targets: Dict[Path, List[str]] = field(default_factory=dict)
     pointer_rule_targets: Set[Path] = field(default_factory=set)
     skill_dir_targets: Dict[Path, List[str]] = field(default_factory=dict)
+    # Antigravity resolves symlinks before its workspace boundary check, so it refuses
+    # skills linked into a repo outside the active workspace. Its dirs always get copies.
+    copy_skill_dirs: Set[Path] = field(default_factory=set)
     notes: List[str] = field(default_factory=list)
     duplicate_skill_warnings: List[str] = field(default_factory=list)
     rule_overlap_warnings: List[str] = field(default_factory=list)
@@ -626,6 +629,14 @@ def build_plan(opts: InstallOptions) -> TargetPlan:
 
     plan.rule_targets = dict(sorted(raw_rules.items(), key=lambda kv: str(kv[0])))
     plan.skill_dir_targets = dict(sorted(raw_skills.items(), key=lambda kv: str(kv[0])))
+    ag_skill_labels = {label for agent, label in effective if agent == "antigravity"}
+    for sdir, owners in plan.skill_dir_targets.items():
+        if opts.mode == "symlink" and not opts.uninstall and ag_skill_labels.intersection(owners):
+            plan.copy_skill_dirs.add(sdir)
+            plan.notes.append(
+                f"Copying skills into {sdir} instead of symlinking: Antigravity refuses symlinked skills "
+                "outside the active workspace. Run --update after editing skills to refresh the copies."
+            )
     return plan
 
 
@@ -1109,6 +1120,7 @@ def preview_skill_action(
     skill_name: str,
     repo_root: Path,
     opts: InstallOptions,
+    mode: str,
 ) -> str:
     target = skill_dir / skill_name
     if opts.uninstall:
@@ -1121,9 +1133,9 @@ def preview_skill_action(
 
     if target.exists() or target.is_symlink():
         if is_managed_skill_target(target, repo_root, skill_name):
-            return f"update via {opts.mode}"
-        return f"replace existing target via {opts.mode} (not previously managed)"
-    return f"install via {opts.mode}"
+            return f"update via {mode}"
+        return f"replace existing target via {mode} (not previously managed)"
+    return f"install via {mode}"
 
 
 def print_summary(
@@ -1178,8 +1190,9 @@ def print_summary(
     else:
         for sdir, owners in plan.skill_dir_targets.items():
             print(f"  - {sdir}  [{', '.join(owners)}]:")
+            mode = "copy" if sdir in plan.copy_skill_dirs else opts.mode
             for sk in opts.skills:
-                action = preview_skill_action(sdir, sk, repo_root, opts)
+                action = preview_skill_action(sdir, sk, repo_root, opts, mode)
                 print(f"      * {sk} -> {action}")
 
     state_path = get_state_file_path(opts.scope, opts.home_dir, opts.project_dir, opts.custom_home)
@@ -1273,7 +1286,7 @@ def apply_plan(
                         print(f"  [skip] {dst} (kept existing unmanaged skill)")
                         continue
 
-            use_copy = opts.mode == "copy" or force_copy_rest
+            use_copy = opts.mode == "copy" or force_copy_rest or sdir in plan.copy_skill_dirs
             if not use_copy:
                 try:
                     install_skill_symlink(src, dst)
@@ -1603,6 +1616,22 @@ def parse_skill_metadata(skill_md: Path) -> Tuple[str, str]:
     return data.get("name", skill_md.parent.name).strip(), data.get("description", "").strip()
 
 
+def skill_copy_is_stale(copy_dir: Path, src_dir: Path) -> bool:
+    """Return True if a managed skill copy no longer matches its source in the repo."""
+
+    def files(root: Path) -> Dict[Path, Path]:
+        return {
+            f.relative_to(root): f
+            for f in root.rglob("*")
+            if f.is_file() and f.name != MANAGED_SKILL_MARKER and "__pycache__" not in f.parts
+        }
+
+    copied, source = files(copy_dir), files(src_dir)
+    if copied.keys() != source.keys():
+        return True
+    return any(copied[rel].read_bytes() != source[rel].read_bytes() for rel in source)
+
+
 def run_doctor(home_dir: Path, project_dir: Path) -> int:
     """Read-only environment audit for installed rules, skills, duplicates, and budgets."""
     issues = 0
@@ -1657,6 +1686,8 @@ def run_doctor(home_dir: Path, project_dir: Path) -> int:
         ("Project Gemini CLI", project_dir / ".gemini" / "skills"),
     ]
     print("\n2. Installed skill directories:")
+    repo_skills = (get_repo_root() / "skills").resolve()
+    antigravity_skill_dir = home_dir / ".gemini" / "config" / "skills"
     installed_by_dir: Dict[Path, List[str]] = {}
     found_skill_dirs = False
     for label, sdir in skill_dir_candidates:
@@ -1674,10 +1705,21 @@ def run_doctor(home_dir: Path, project_dir: Path) -> int:
                 if not entry.exists():
                     print(f"      ! {entry.name}: BROKEN SYMLINK -> {raw_target}")
                     issues += 1
+                elif sdir == antigravity_skill_dir and entry.resolve().parent == repo_skills:
+                    print(
+                        f"      ! {entry.name}: symlink -> {entry.resolve()} (Antigravity refuses symlinked "
+                        "skills outside the workspace; run --update to replace with copies)"
+                    )
+                    warnings += 1
                 else:
                     print(f"      * {entry.name}: symlink -> {entry.resolve()}")
             elif (entry / MANAGED_SKILL_MARKER).is_file():
-                print(f"      * {entry.name}: copy (clean-agents)")
+                src_dir = repo_skills / entry.name
+                if src_dir.is_dir() and skill_copy_is_stale(entry, src_dir):
+                    print(f"      ! {entry.name}: STALE copy (differs from {src_dir}; run --update)")
+                    warnings += 1
+                else:
+                    print(f"      * {entry.name}: copy (clean-agents)")
             else:
                 print(f"      * {entry.name}: copy/dir (unmanaged)")
     if not found_skill_dirs:
