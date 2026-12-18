@@ -1,6 +1,6 @@
 # clean-agents
 
-A modular, cross-agent kit of always-on rules (`AGENTS.md`) and seven reusable skills (`SKILL.md`), paired with a zero-dependency interactive installer, saved-state updater (`--update`), environment auditor (`--doctor`), and validator.
+A modular, cross-agent kit of always-on rules (`AGENTS.md`) and eight reusable skills (`SKILL.md`), paired with a zero-dependency interactive installer, saved-state updater (`--update`), environment auditor (`--doctor`), and validator.
 
 It targets recurring coding-agent failure modes across Antigravity, Claude Code, Codex, Cursor, Gemini CLI, and T3 Code:
 - Silent safeguard skips, weakened behavior, or fake working stubs.
@@ -14,8 +14,8 @@ It targets recurring coding-agent failure modes across Antigravity, Claude Code,
 
 `clean-agents` splits guidance into two layers so always-on rules stay compact while detailed workflows and reference tables load only when needed:
 
-1. **Always-on rules (`core/AGENTS.base.md` + policy snippets):** Core guardrails (including safeguard coverage across code, answers, and analysis, untrusted data boundaries, dependency discipline, and a 3-attempt context decay guard) composed from a small base file and selectable snippets for safeguard reporting, git permissions, and automatic doc checks. Worst-case combined size is ~5.7 KiB (63 lines, ~1,435 est. tokens), leaving 82.5% of Codex's cumulative 32 KiB chain free for project and nested `AGENTS.md` files, 76.1% headroom under Antigravity's 24 KB per-file cap, and 137 lines below Claude Code's 200-line `CLAUDE.md` ceiling.
-2. **Seven modular skills (`skills/*/SKILL.md` + `references/` + helper script):** Tool-agnostic `agentskills.io` modules with hard rules front-loaded in the first 15 lines and short YAML descriptions (178 to 221 chars) so all seven combined use only ~384 tokens (~19.2%) of Claude Code's tight 1% (~2,000-token) skill listing budget. Heavy rewrite tables and doc templates live in `references/` files loaded on demand, and `lean-cleanup` bundles a deterministic `scripts/check_diff.py` diff scanner shared with `cross-review`.
+1. **Always-on rules (`core/AGENTS.base.md` + policy snippets):** Core guardrails (including safeguard coverage across code, answers, and analysis, untrusted data boundaries, dependency discipline, and a 3-attempt context decay guard) composed from a small base file and selectable snippets for safeguard reporting, git permissions, and automatic doc checks. Worst-case combined size is ~5.7 KiB (63 lines, ~1,438 est. tokens), leaving 82.4% of Codex's cumulative 32 KiB chain free for project and nested `AGENTS.md` files, 76.0% headroom under Antigravity's 24 KB per-file cap, and 137 lines below Claude Code's 200-line `CLAUDE.md` ceiling.
+2. **Eight modular skills (`skills/*/SKILL.md` + `references/` + helper script):** Tool-agnostic `agentskills.io` modules with hard rules front-loaded in the first 15 lines and short YAML descriptions (178 to 227 chars) so all eight combined use only ~446 tokens (~22.3%) of Claude Code's tight 1% (~2,000-token) skill listing budget. Heavy rewrite tables and doc templates live in `references/` files loaded on demand, and `lean-cleanup` bundles a deterministic `scripts/check_diff.py` diff scanner shared with `cross-review`.
 
 ## Quick Start
 
@@ -68,7 +68,7 @@ The interactive installer prompts for key decisions, prints an explicit pre-appl
 2. **Scope:** Global (user home) or Project repository.
 3. **Skill install mode:** Symlink (live updates) or Copy (standalone files; graceful fallback/prompt if Windows lacks symlink privileges).
 4. **Existing rule file handling:** Inject/update inside managed markers (`<!-- BEGIN CLEAN-AGENTS -->` ... `<!-- END CLEAN-AGENTS -->`) so your own rules stay intact, or Overwrite (with optional `.bak` backup). When installing for **Claude Code** at project scope (or alongside a sibling `AGENTS.md`), you can choose a 1-line `@AGENTS.md` pointer at the top of `CLAUDE.md` (`--claude-pointer`) instead of duplicating full rules.
-5. **Skill selection:** All 7 skills (tracks newly added skills on `--update`) or individual toggles.
+5. **Skill selection:** All 8 skills (tracks newly added skills on `--update`) or individual toggles.
 6. **Policy toggles:**
    - **Safeguard footer:** Always-on (default; ends responses with `[SKIPPED OR INCOMPLETE]` strictly for safeguard omissions and `[CHANGES MADE BECAUSE OF SAFEGUARDS]`) vs. Triggered-only.
    - **Git policy:** Read-only allowed / writes require permission (default) vs. Strict (ask before every git command) vs. Unrestricted normal git. Destructive actions (`rm -rf`, force pushes, hard resets, database drops, edits outside workspace) always require explicit confirmation under every mode.
@@ -84,7 +84,8 @@ The interactive installer prompts for key decisions, prints an explicit pre-appl
 | `cross-review` | Rubber-stamped reviews, missed bugs, and soft prose/design critiques | Strictly read-only adversarial review of diffs, plans, pasted answers, threat models, and designs with ranked Blocker / Real Issue / Nit findings (or `NO BLOCKERS FOUND`) |
 | `lean-cleanup` | Dead code, drive-by edits, silent error swallowing | Bundles `scripts/check_diff.py` (unstaged default, `--staged`, `--base <ref>`) to scan diffs for em dashes, `SAFEGUARD-OMITTED`, placeholders, and broad `except` blocks |
 | `plain-prose` | AI writing slop, em dashes, bloated explanations | Core bans in `SKILL.md`; full banned-phrase and bad-vs-good rewrite tables in `references/ban-list-and-examples.md` |
-| `project-docs` | Unreadable docs, bloated handoffs, repeated setup questions | Automatic onboarding plus manual setup fallback writing `.agents/docs-config.md`, ignore rules, and starter docs; ~150-line rewrite-in-place `HANDOFF.md` standard; starter templates in `references/templates.md` |
+| `project-docs` | Unreadable docs and repeated setup questions | Automatic onboarding plus manual setup fallback writing `.agents/docs-config.md`, ignore rules, and starter docs; `README.md` and `PLAN.md` standards; starter templates in `references/templates.md`. Defers thread close-outs and `HANDOFF.md` rewrites to `handoff` |
+| `handoff` | Lost reasoning, bloated handoffs, and cold starts in the next chat | Directly invocable close-out: snapshots repo state with read-only git, runs `check_diff.py` on uncommitted changes, rewrites `HANDOFF.md` in place (~150 lines, reasoning first), reminds you to commit, and prints a ready-to-paste next-chat prompt. Also loaded by the 3-attempt context decay guard |
 
 ## Supported Agents and Discovery Paths
 
@@ -124,9 +125,10 @@ clean-agents/
     ├── plain-prose/
     │   ├── SKILL.md
     │   └── references/ban-list-and-examples.md
-    └── project-docs/
-        ├── SKILL.md
-        └── references/templates.md
+    ├── project-docs/
+    │   ├── SKILL.md
+    │   └── references/templates.md
+    └── handoff/SKILL.md                             # Thread close-out: repo snapshot, HANDOFF.md rewrite, next-chat prompt
 ```
 
 ## Validation and Budgets

@@ -37,7 +37,7 @@ Follow these rules on every task. When a rule names a skill (such as `safeguard-
 - Use zero em dashes anywhere in prose, comments, documentation, or CLI text.
 
 ## Context Decay Guard
-- If you fail to fix the same issue three times in a row, or if the session is approaching compaction, stop guessing, update `HANDOFF.md` with what was tried and ruled out, and suggest starting a fresh session.
+- If you fail to fix the same issue three times in a row, or if the session is approaching compaction, stop guessing, load `handoff` to rewrite `HANDOFF.md` with what was tried and ruled out, and suggest starting a fresh session.
 
 ## Destructive Actions (Non-Negotiable)
 - Always ask for explicit user confirmation before running destructive or high-blast-radius actions, regardless of git policy: recursive deletes (`rm -rf`), force pushes, git history rewrites, database drops, or file edits outside the active workspace.
