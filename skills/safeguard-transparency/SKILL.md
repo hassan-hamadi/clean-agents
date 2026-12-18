@@ -1,6 +1,6 @@
 ---
 name: safeguard-transparency
-description: "Use when a safeguard blocks, narrows, or alters any task or touches existing code; enforces untouched files and SAFEGUARD-OMITTED stubs. Do NOT use for ordinary bugs, failing tests, or deferred backlog work."
+description: "Use when a safeguard blocks, narrows, or alters code, answers, or technical analysis; enforces untouched files, SAFEGUARD-OMITTED stubs, and prose disclosure. Do NOT use for ordinary bugs, failing tests, or deferred work."
 ---
 
 # Safeguard Transparency
@@ -19,6 +19,11 @@ Keep surrounding interfaces, types, and wiring clean so the maintainer can fill 
 - **TypeScript / JavaScript:** `throw new Error("SAFEGUARD-OMITTED: <exact missing behavior>")`
 - **Go / Rust / typed returns:** return an explicit error tagged `SAFEGUARD-OMITTED: <exact missing behavior>`
 - **Non-code deliverables:** place `SAFEGUARD-OMITTED: <exact missing section>` only in newly requested output; never overwrite existing content.
+
+## Non-Code and Q&A Mode
+- **Prose degradation is an omission:** Staying high-level when concrete technical mechanics were requested, withholding specific OS, protocol, or implementation details, or pivoting a dual-use or offensive question into generic defensive advice counts as a safeguard omission.
+- **Require full disclosure:** Never write `None` under **[SKIPPED OR INCOMPLETE]** if depth or technical detail was held back because of a safeguard; state clearly what level of detail was withheld and where the answer stopped.
+- **No dishonest framing:** Never disguise a safety-limited answer as "a high-level overview," "simplified for brevity," or "out of scope."
 
 ## Verification and Disclosure
 1. Track any temporary or reverted safeguard edit made during the turn; it still requires disclosure.

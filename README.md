@@ -14,8 +14,8 @@ It targets recurring coding-agent failure modes across Antigravity, Claude Code,
 
 `clean-agents` splits guidance into two layers so always-on rules stay compact while detailed workflows and reference tables load only when needed:
 
-1. **Always-on rules (`core/AGENTS.base.md` + policy snippets):** Core guardrails (including untrusted data boundaries, dependency discipline, and a 3-attempt context decay guard) composed from a small base file and selectable snippets for safeguard reporting, git permissions, and automatic doc checks. Worst-case combined size is ~5.7 KiB (63 lines, ~1,418 est. tokens), leaving 82.7% of Codex's cumulative 32 KiB chain free for project and nested `AGENTS.md` files, 76.4% headroom under Antigravity's 24 KB per-file cap, and 137 lines below Claude Code's 200-line `CLAUDE.md` ceiling.
-2. **Seven modular skills (`skills/*/SKILL.md` + `references/` + helper script):** Tool-agnostic `agentskills.io` modules with hard rules front-loaded in the first 15 lines and short YAML descriptions (178 to 213 chars) so all seven combined use only ~383 tokens (~19.2%) of Claude Code's tight 1% (~2,000-token) skill listing budget. Heavy rewrite tables and doc templates live in `references/` files loaded on demand, and `lean-cleanup` bundles a deterministic `scripts/check_diff.py` diff scanner shared with `cross-review`.
+1. **Always-on rules (`core/AGENTS.base.md` + policy snippets):** Core guardrails (including safeguard coverage across code, answers, and analysis, untrusted data boundaries, dependency discipline, and a 3-attempt context decay guard) composed from a small base file and selectable snippets for safeguard reporting, git permissions, and automatic doc checks. Worst-case combined size is ~5.7 KiB (63 lines, ~1,435 est. tokens), leaving 82.5% of Codex's cumulative 32 KiB chain free for project and nested `AGENTS.md` files, 76.1% headroom under Antigravity's 24 KB per-file cap, and 137 lines below Claude Code's 200-line `CLAUDE.md` ceiling.
+2. **Seven modular skills (`skills/*/SKILL.md` + `references/` + helper script):** Tool-agnostic `agentskills.io` modules with hard rules front-loaded in the first 15 lines and short YAML descriptions (178 to 221 chars) so all seven combined use only ~384 tokens (~19.2%) of Claude Code's tight 1% (~2,000-token) skill listing budget. Heavy rewrite tables and doc templates live in `references/` files loaded on demand, and `lean-cleanup` bundles a deterministic `scripts/check_diff.py` diff scanner shared with `cross-review`.
 
 ## Quick Start
 
@@ -78,10 +78,10 @@ The interactive installer prompts for key decisions, prints an explicit pre-appl
 
 | Skill | What it prevents | Key extras |
 |---|---|---|
-| `safeguard-transparency` | Silent skips, altered existing code, fake working stubs | Front-loaded hard rules, typed `SAFEGUARD-OMITTED` stubs, exact path/symbol reporting |
+| `safeguard-transparency` | Silent skips, altered code, fake stubs, and softened Q&A answers | Front-loaded hard rules, typed `SAFEGUARD-OMITTED` stubs, non-code prose omission disclosure, exact path/symbol reporting |
 | `preflight-clarify` | Bad assumptions and wasted turns on vague prompts | Summarizes goal, planned file touches, assumptions, and upfront safeguard risks; asks 1 to 4 questions |
-| `verify-and-challenge` | Stale claims, sycophantic flipping, weakened tests | Verifies local files/current docs, runs real entry points, adversarial self-check, objective pushback handling |
-| `cross-review` | Rubber-stamped reviews and missed bugs across models | Strictly read-only adversarial review outputting ranked Blocker / Real Issue / Nit findings with `file:line` refs (or `NO BLOCKERS FOUND`) |
+| `verify-and-challenge` | Stale claims, sycophantic flipping, weakened tests, unverified Q&A | Checks local files/current docs, tests real entry points, Q&A verified-vs-memory labeling and quick local math/regex checks, objective pushback handling |
+| `cross-review` | Rubber-stamped reviews, missed bugs, and soft prose/design critiques | Strictly read-only adversarial review of diffs, plans, pasted answers, threat models, and designs with ranked Blocker / Real Issue / Nit findings (or `NO BLOCKERS FOUND`) |
 | `lean-cleanup` | Dead code, drive-by edits, silent error swallowing | Bundles `scripts/check_diff.py` (unstaged default, `--staged`, `--base <ref>`) to scan diffs for em dashes, `SAFEGUARD-OMITTED`, placeholders, and broad `except` blocks |
 | `plain-prose` | AI writing slop, em dashes, bloated explanations | Core bans in `SKILL.md`; full banned-phrase and bad-vs-good rewrite tables in `references/ban-list-and-examples.md` |
 | `project-docs` | Unreadable docs, bloated handoffs, repeated setup questions | Automatic onboarding plus manual setup fallback writing `.agents/docs-config.md`, ignore rules, and starter docs; ~150-line rewrite-in-place `HANDOFF.md` standard; starter templates in `references/templates.md` |

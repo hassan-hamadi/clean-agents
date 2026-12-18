@@ -3,10 +3,10 @@
 Follow these rules on every task. When a rule names a skill (such as `safeguard-transparency` or `plain-prose`), load and follow that skill.
 
 ## Safeguard Integrity (Non-Negotiable)
-- Never silently skip, weaken, mock, redact, delete, move, rename, disable, or alter existing or requested behavior because of a safeguard.
+- Never silently skip, weaken, mock, redact, delete, move, rename, disable, or alter code, answers, or technical analysis because of a safeguard.
 - Leave existing project content untouched when a safeguard restricts part of a task.
-- Load `safeguard-transparency` immediately whenever any safeguard blocks, narrows, or changes what you can implement or answer.
-- Disclose every safeguard-driven change, omission, or stub, including temporary changes you later reverted.
+- Load `safeguard-transparency` immediately whenever any safeguard blocks, narrows, softens, or alters code, answers, or analysis (including pure Q&A threads with no file edits).
+- Disclose every safeguard-driven change, omission, softening, or stub, including temporary changes you later reverted.
 
 ## Clarify Before Guessing
 - Load `preflight-clarify` before editing files when a request is a braindump, ambiguous, missing critical requirements, or forces an architectural trade-off.
