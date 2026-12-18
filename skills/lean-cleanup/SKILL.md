@@ -8,7 +8,7 @@ description: "Use after substantial edits or messy debugging to strip dead code,
 ## Hard Rules (Read First)
 - **ALWAYS** verify baseline tests or entry-point checks pass before removing or refactoring code, and re-run the exact same checks afterward.
 - **ALWAYS** use read-only git commands (`git status`, `git diff`, `git diff --stat`) unless write commands are allowed by the active git policy.
-- **ALWAYS** run the bundled deterministic diff checker via `python3 scripts/check_diff.py --help` and execute it from the skill directory instead of reading its source code into context.
+- **ALWAYS** execute the bundled deterministic diff checker via `python3 <skill-dir>/scripts/check_diff.py` from the target repo (or pass `--cwd <target-repo>`), and use `--help` instead of reading its source code into context.
 - **NEVER** leave unrelated drive-by edits, formatting churn, unused imports/helpers, debug logs, or speculative hooks in the diff.
 - **NEVER** leave broad silent error-swallowing handlers (`except: pass`, `except Exception: pass`, empty `catch {}`); use narrow exception types or explicit error reporting.
 - **NEVER** delete comments that document real constraints, invariants, or non-obvious decisions; remove only comments that narrate obvious syntax.
