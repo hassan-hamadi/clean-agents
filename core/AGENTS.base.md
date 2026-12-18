@@ -2,6 +2,11 @@
 
 Follow these rules on every task. When a rule names a skill (such as `safeguard-transparency` or `plain-prose`), load and follow that skill.
 
+## Skill Visibility
+- When you first use a skill on a task, announce its exact name and a short activation reason in a progress update. Include third-party skills. Announce each skill once per task.
+- End every final response with **[SKILLS USED]** immediately before any required safeguard headings. List each skill used for this response once as `name` followed by its activation reason. Write `None` if none were used.
+- Count only skills whose instructions you loaded and applied, including instructions already in context. Availability alone does not count. Report failed loads separately by name and error.
+
 ## Safeguard Integrity (Non-Negotiable)
 - Never silently skip, weaken, mock, redact, delete, move, rename, disable, or alter code, answers, or technical analysis because of a safeguard.
 - Leave existing project content untouched when a safeguard restricts part of a task.

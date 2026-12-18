@@ -14,7 +14,7 @@ It targets recurring coding-agent failure modes across Antigravity, Claude Code,
 
 `clean-agents` splits guidance into two layers so always-on rules stay compact while detailed workflows and reference tables load only when needed:
 
-1. **Always-on rules (`core/AGENTS.base.md` + policy snippets):** Core guardrails (including safeguard coverage across code, answers, and analysis, untrusted data boundaries, dependency discipline, and a 3-attempt context decay guard) composed from a small base file and selectable snippets for safeguard reporting, git permissions, and automatic doc checks. Worst-case combined size is ~5.7 KiB (63 lines, ~1,438 est. tokens), leaving 82.4% of Codex's cumulative 32 KiB chain free for project and nested `AGENTS.md` files, 76.0% headroom under Antigravity's 24 KB per-file cap, and 137 lines below Claude Code's 200-line `CLAUDE.md` ceiling.
+1. **Always-on rules (`core/AGENTS.base.md` + policy snippets):** Core guardrails (including safeguard coverage across code, answers, and analysis, untrusted data boundaries, dependency discipline, and a 3-attempt context decay guard) composed from a small base file and selectable snippets for safeguard reporting, git permissions, and automatic doc checks. Worst-case combined size is ~6.2 KiB (68 lines, ~1,592 est. tokens), leaving 80.6% of Codex's cumulative 32 KiB chain free for project and nested `AGENTS.md` files, 73.5% headroom under Antigravity's 24 KB per-file cap, and 132 lines below Claude Code's 200-line `CLAUDE.md` ceiling.
 2. **Eight modular skills (`skills/*/SKILL.md` + `references/` + helper script):** Tool-agnostic `agentskills.io` modules with hard rules front-loaded in the first 15 lines and short YAML descriptions (178 to 227 chars) so all eight combined use only ~446 tokens (~22.3%) of Claude Code's tight 1% (~2,000-token) skill listing budget. Heavy rewrite tables and doc templates live in `references/` files loaded on demand, and `lean-cleanup` bundles a deterministic `scripts/check_diff.py` diff scanner shared with `cross-review`.
 
 ## Quick Start
@@ -73,6 +73,20 @@ The interactive installer prompts for key decisions, prints an explicit pre-appl
    - **Safeguard footer:** Always-on (default; ends responses with `[SKIPPED OR INCOMPLETE]` strictly for safeguard omissions and `[CHANGES MADE BECAUSE OF SAFEGUARDS]`) vs. Triggered-only.
    - **Git policy:** Read-only allowed / writes require permission (default) vs. Strict (ask before every git command) vs. Unrestricted normal git. Destructive actions (`rm -rf`, force pushes, hard resets, database drops, edits outside workspace) always require explicit confirmation under every mode.
    - **Auto project-docs & `HANDOFF.md`:** Enabled (default; checks `.agents/docs-config.md` and active repo docs at session start) vs. Manual-only.
+
+## Skill visibility
+
+The agent announces each skill once per task when it first uses it, including third-party skills. For example, you might see “Using `preflight-clarify` because the request leaves the storage format open.”
+
+Every final response lists the skills used for that response before any safeguard headings.
+
+**[SKILLS USED]**
+- `preflight-clarify` for the unresolved storage format.
+- `plain-prose` for the user-facing explanation.
+
+An empty list reads `None`. The agent reports failed loads separately. Skills already in context count when applied. The report reflects what the agent says it used and cannot independently verify compliance.
+
+Visibility is always on. Run `--update` to refresh an existing installation, then start a new session.
 
 ## Included Skills
 
@@ -140,6 +154,7 @@ python3 scripts/validate.py
 ```
 
 It checks:
+- One Skill Visibility section in the base rules with the announcement wording and a single `[SKILLS USED]` heading.
 - Valid YAML frontmatter (`name` matching parent folder, non-empty `description`) on every `skills/*/SKILL.md`.
 - Positive and negative trigger cues in every skill description, with a **warning** above 300 chars (eviction insurance) and a hard failure above 1,024 chars (Claude Code caps at 1,536 chars).
 - Zero Unicode em dashes (`U+2014`) across all repo-authored files, including `skills/*/references/*.md` and helper scripts.

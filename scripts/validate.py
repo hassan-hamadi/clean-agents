@@ -334,6 +334,18 @@ def validate_repo(root: Path) -> Tuple[List[str], List[str], List[str]]:
         return path.read_text(encoding="utf-8").strip() if path.is_file() else ""
 
     base_text = read_if_exists(base_file)
+    sections = base_text.split("\n## Skill Visibility\n")
+    if len(sections) != 2:
+        errors.append("core/AGENTS.base.md must contain exactly one Skill Visibility section.")
+    else:
+        visibility = sections[1].split("\n## ", 1)[0]
+        if base_text.count("**[SKILLS USED]**") != 1 or "**[SKILLS USED]**" not in visibility:
+            errors.append("core/AGENTS.base.md must define **[SKILLS USED]** once under Skill Visibility.")
+        announcement = visibility.split(".", 1)[0].lower()
+        for phrase in ("announce", "exact name", "activation reason"):
+            if phrase not in announcement:
+                errors.append(f"core/AGENTS.base.md Skill Visibility is missing '{phrase}'.")
+
     footer_candidates = [
         read_if_exists(snippets_dir / "footer-always.md"),
         read_if_exists(snippets_dir / "footer-triggered.md"),
