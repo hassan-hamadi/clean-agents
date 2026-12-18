@@ -92,12 +92,12 @@ The installer uses verified global and project paths and warns before writing wh
 
 | Target | Global rules | Global skills | Project rules | Project skills | Notes |
 |---|---|---|---|---|---|
-| **Antigravity** | `~/.gemini/AGENTS.md` | `~/.gemini/config/skills/` | `AGENTS.md` | `.agents/skills/` | Also reads `~/.gemini/GEMINI.md` and `~/.agents/skills/`. If paired with Gemini CLI, the installer offers a single shared `GEMINI.md` to avoid loading rules twice. |
+| **Antigravity** | `~/.gemini/AGENTS.md` | `~/.gemini/config/skills/` | `AGENTS.md` | `.agents/skills/` | Also reads `~/.gemini/GEMINI.md`. Native `agy` also scans `~/.agents/skills/`, but T3 Code's Antigravity provider lists only `~/.gemini/config/skills/`, so the installer always links skills there. If paired with Gemini CLI, the installer offers a single shared `GEMINI.md` to avoid loading rules twice. |
 | **Claude Code** | `~/.claude/CLAUDE.md` | `~/.claude/skills/` | `CLAUDE.md` | `.claude/skills/` | Uses `CLAUDE.md` and `.claude/skills/` natively. Supports `--claude-pointer` to prepend a 1-line `@AGENTS.md` pointer at the top of project `CLAUDE.md` instead of duplicating rules. |
 | **Codex** | `~/.codex/AGENTS.md` | `~/.agents/skills/` | `AGENTS.md` | `.agents/skills/` | Follows the open `~/.agents/skills/` path (also checks legacy `~/.codex/skills/`). Shares one cumulative 32 KiB `AGENTS.md` chain across global, root, and nested files. |
 | **Cursor** | Cursor Settings > Rules (UI) | `~/.cursor/skills/` | `AGENTS.md` | `.cursor/skills/` | Global User Rules live in Cursor's UI rather than a plain disk file (use `--print-rules` to copy them, or install per project). Cursor also scans `~/.agents/skills/`, `~/.claude/skills/`, and `~/.codex/skills/`; the installer warns on overlaps and offers automatic deduplication. |
 | **Gemini CLI** | `~/.gemini/GEMINI.md` | `~/.gemini/skills/` | `GEMINI.md` | `.gemini/skills/` | Also scans `~/.agents/skills/` and `.agents/skills/`. Reads `GEMINI.md` by default unless `context.fileName` is customized in settings. |
-| **T3 Code** | Provider CLI paths | Provider CLI paths | `AGENTS.md` / `CLAUDE.md` | `.agents/skills/` / `.claude/skills/` | T3 Code stores server state in `~/.t3/` and delegates rules and skills to its configured provider CLIs (Codex, Claude Code) and repo files. The installer prompts for your active T3 Code providers (`--t3-providers codex,claude`). |
+| **T3 Code** | Provider CLI paths | Provider CLI paths | `AGENTS.md` / `CLAUDE.md` | `.agents/skills/` / `.claude/skills/` | T3 Code stores server state in `~/.t3/` and delegates rules and skills to its configured provider CLIs (Codex, Claude Code, Antigravity) and repo files. The installer prompts for your active T3 Code providers (`--t3-providers codex,claude,antigravity`). |
 | **Project-local** | N/A | N/A | `AGENTS.md` | `.agents/skills/` | Portable open-standard setup for a single repository. |
 
 ## Repository Structure

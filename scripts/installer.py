@@ -49,7 +49,7 @@ AGENT_LABELS = {
     "project-local": "Project-local (.agents/ + AGENTS.md)",
 }
 
-T3_PROVIDER_CHOICES = ("codex", "claude")
+T3_PROVIDER_CHOICES = ("codex", "claude", "antigravity")
 
 
 @dataclass
@@ -227,7 +227,10 @@ def get_agent_paths(
                     home / ".gemini" / "config" / "GEMINI.md",
                 ],
                 [home / ".gemini" / "config" / "skills"],
-                [home / ".gemini" / "config" / "skills", home / ".agents" / "skills"],
+                # Native agy also reads ~/.agents/skills (with ~/.gemini winning name collisions), but
+                # T3 Code's Antigravity provider lists only ~/.gemini/config/skills, so shared-dir
+                # consolidation must never redirect Antigravity away from its native directory.
+                [home / ".gemini" / "config" / "skills"],
                 notes,
             )
         return (
@@ -501,14 +504,17 @@ def build_plan(opts: InstallOptions) -> TargetPlan:
 
         # Resolve rule overlaps (Antigravity + Gemini CLI reading both AGENTS.md and GEMINI.md)
         if rule_warns and opts.dedupe_rules == "shared":
+            ag_labels = [label for agent, label in effective if agent == "antigravity"]
             for agents_path in list(raw_rules.keys()):
                 if agents_path.name != "AGENTS.md":
                     continue
                 gemini_path = agents_path.parent / "GEMINI.md"
-                if gemini_path in raw_rules and raw_rules[agents_path] == [AGENT_LABELS["antigravity"]]:
+                owners = raw_rules[agents_path]
+                if gemini_path in raw_rules and owners and all(o in ag_labels for o in owners):
                     raw_rules.pop(agents_path)
-                    if AGENT_LABELS["antigravity"] not in raw_rules[gemini_path]:
-                        raw_rules[gemini_path].append(AGENT_LABELS["antigravity"])
+                    for owner in owners:
+                        if owner not in raw_rules[gemini_path]:
+                            raw_rules[gemini_path].append(owner)
                     plan.notes.append(
                         f"Deduplicated rule overlap: using {gemini_path} for both Antigravity and Gemini CLI "
                         f"(skipping {agents_path})."
@@ -781,7 +787,11 @@ def gather_interactive_options(
     if "t3code" in agents and not args.t3_providers:
         t3_providers = prompt_multi_choice(
             "   T3 Code delegates to underlying provider CLIs. Which provider(s) do you use in T3 Code?",
-            [("codex", "Codex (AGENTS.md + .agents/skills)"), ("claude", "Claude Code (CLAUDE.md + .claude/skills)")],
+            [
+                ("codex", "Codex (AGENTS.md + .agents/skills)"),
+                ("claude", "Claude Code (CLAUDE.md + .claude/skills)"),
+                ("antigravity", "Antigravity (GEMINI.md/AGENTS.md + ~/.gemini/config/skills)"),
+            ],
             default_indices=[0, 1],
         )
 
@@ -1042,7 +1052,7 @@ def parse_t3_providers(raw: str) -> List[str]:
     invalid = [item for item in items if item not in T3_PROVIDER_CHOICES]
     if invalid:
         raise ValueError(
-            f"Unknown T3 Code provider(s): {', '.join(invalid)}. Valid choices: codex, claude"
+            f"Unknown T3 Code provider(s): {', '.join(invalid)}. Valid choices: {', '.join(T3_PROVIDER_CHOICES)}"
         )
     if not items:
         return ["codex", "claude"]
@@ -1810,7 +1820,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         description="Install, audit (--doctor), or uninstall clean-agents rules and skills across coding agents."
     )
     parser.add_argument("--agents", help=f"Comma-separated targets ({','.join(AGENT_ORDER)}, or all).")
-    parser.add_argument("--t3-providers", help="Comma-separated T3 Code providers (codex, claude).")
+    parser.add_argument("--t3-providers", help="Comma-separated T3 Code providers (codex, claude, antigravity).")
     parser.add_argument("--scope", choices=["global", "project"], help="Install scope.")
     parser.add_argument("--project-dir", type=Path, help="Target project directory (defaults to cwd).")
     parser.add_argument("--home-dir", type=Path, help="Override home directory (defaults to current user home).")
