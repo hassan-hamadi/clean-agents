@@ -14,8 +14,8 @@ It targets recurring coding-agent failure modes across Antigravity, Claude Code,
 
 `clean-agents` splits guidance into two layers so always-on rules stay compact while detailed workflows and reference tables load only when needed:
 
-1. **Always-on rules (`core/AGENTS.base.md` + policy snippets):** Core guardrails (including safeguard coverage across code, answers, and analysis, untrusted data boundaries, dependency discipline, and a 3-attempt context decay guard) composed from a small base file and selectable snippets for safeguard reporting, git permissions, and automatic doc checks. Worst-case combined size is ~6.2 KiB (68 lines, ~1,592 est. tokens), leaving 80.6% of Codex's cumulative 32 KiB chain free for project and nested `AGENTS.md` files, 73.5% headroom under Antigravity's 24 KB per-file cap, and 132 lines below Claude Code's 200-line `CLAUDE.md` ceiling.
-2. **Eight modular skills (`skills/*/SKILL.md` + `references/` + helper script):** Tool-agnostic `agentskills.io` modules with hard rules front-loaded in the first 15 lines and short YAML descriptions (178 to 227 chars) so all eight combined use only ~446 tokens (~22.3%) of Claude Code's tight 1% (~2,000-token) skill listing budget. Heavy rewrite tables and doc templates live in `references/` files loaded on demand, and `lean-cleanup` bundles a deterministic `scripts/check_diff.py` diff scanner shared with `cross-review`.
+1. **Always-on rules (`core/AGENTS.base.md` + policy snippets):** Core guardrails (including safeguard coverage across code, answers, and analysis, untrusted data boundaries, dependency discipline, and a 3-attempt context decay guard) composed from a small base file and selectable snippets for safeguard reporting, git permissions, and automatic doc checks. Worst-case combined size is ~5.6 KiB (65 lines, ~1,438 est. tokens), leaving 82.4% of Codex's cumulative 32 KiB chain free for project and nested `AGENTS.md` files, 76.0% headroom under Antigravity's 24 KB per-file cap, and 135 lines below Claude Code's 200-line `CLAUDE.md` ceiling.
+2. **Eight modular skills (`skills/*/SKILL.md` + `references/` + helper script):** Tool-agnostic `agentskills.io` modules with hard rules front-loaded in the first 15 lines and short YAML descriptions (178 to 237 chars) so all eight combined use only ~445 tokens (~22.3%) of Claude Code's tight 1% (~2,000-token) skill listing budget. Heavy rewrite tables and doc templates live in `references/` files loaded on demand, and `lean-cleanup` bundles a deterministic `scripts/check_diff.py` diff scanner shared with `cross-review`.
 
 ## Quick Start
 
@@ -76,7 +76,7 @@ The interactive installer prompts for key decisions, prints an explicit pre-appl
 
 ## Skill visibility
 
-The agent announces each skill once per task when it first uses it, including third-party skills. For example, you might see “Using `preflight-clarify` because the request leaves the storage format open.”
+An explicit request or a matching trigger activates a skill. Mentioning its name alone is insufficient. The agent announces each skill once per task when it first uses it, including third-party skills. For example, you might see “Using `preflight-clarify` because the request leaves the storage format open.”
 
 Every final response lists the skills used for that response before any safeguard headings.
 
@@ -93,13 +93,13 @@ Visibility is always on. Run `--update` to refresh an existing installation, the
 | Skill | What it prevents | Key extras |
 |---|---|---|
 | `safeguard-transparency` | Silent skips, altered code, fake stubs, and softened Q&A answers | Front-loaded hard rules, typed `SAFEGUARD-OMITTED` stubs, non-code prose omission disclosure, exact path/symbol reporting |
-| `preflight-clarify` | Bad assumptions and wasted turns on vague prompts | Summarizes goal, planned file touches, assumptions, and upfront safeguard risks; asks 1 to 4 questions |
-| `verify-and-challenge` | Stale claims, sycophantic flipping, weakened tests, unverified Q&A | Checks local files/current docs, tests real entry points, Q&A verified-vs-memory labeling and quick local math/regex checks, objective pushback handling |
+| `preflight-clarify` | Bad assumptions and wasted turns on vague prompts | Asks only about unresolved decisions that materially affect the outcome. Uses a structured preflight for complex decisions. Informal wording and file count alone do not trigger it. |
+| `verify-and-challenge` | Stale claims, sycophantic flipping, weakened tests, unverified Q&A | Matches checks to risk, verifies claims against primary sources, and reports results and relevant gaps. Includes commands when requested or useful for reproduction or troubleshooting. |
 | `cross-review` | Rubber-stamped reviews, missed bugs, and soft prose/design critiques | Strictly read-only adversarial review of diffs, plans, pasted answers, threat models, and designs with ranked Blocker / Real Issue / Nit findings (or `NO BLOCKERS FOUND`) |
 | `lean-cleanup` | Dead code, drive-by edits, silent error swallowing | Bundles `scripts/check_diff.py` (unstaged default, `--staged`, `--base <ref>`) to scan diffs for em dashes, `SAFEGUARD-OMITTED`, placeholders, and broad `except` blocks |
-| `plain-prose` | AI writing slop, em dashes, bloated explanations | Core bans in `SKILL.md`; full banned-phrase and bad-vs-good rewrite tables in `references/ban-list-and-examples.md` |
-| `project-docs` | Unreadable docs and repeated setup questions | Automatic onboarding plus manual setup fallback writing `.agents/docs-config.md`, ignore rules, and starter docs; `README.md` and `PLAN.md` standards; starter templates in `references/templates.md`. Defers thread close-outs and `HANDOFF.md` rewrites to `handoff` |
-| `handoff` | Lost reasoning, bloated handoffs, and cold starts in the next chat | Directly invocable close-out: snapshots repo state with read-only git, runs `check_diff.py` on uncommitted changes, rewrites `HANDOFF.md` in place (~150 lines, reasoning first), reminds you to commit, and prints a ready-to-paste next-chat prompt. Also loaded by the 3-attempt context decay guard |
+| `plain-prose` | AI writing slop, em dashes, bloated explanations | Direct writing rules preserve verbatim text and technical output. Examples and banned phrases live in `references/ban-list-and-examples.md`. |
+| `project-docs` | Unreadable docs and repeated setup questions | Updates affected docs in proportion to the change. Follows established conventions even without `.agents/docs-config.md`. Runs setup only on request or when a new docs structure is needed. Includes `README.md` and `PLAN.md` templates in `references/templates.md`. Defers thread close-outs and `HANDOFF.md` rewrites to `handoff` |
+| `handoff` | Lost reasoning, bloated handoffs, and cold starts in the next chat | Checks repo state and the diff, then rewrites `HANDOFF.md` in place with decisions and verification results. Provides a prompt for chat switches, recommended restarts, or explicit requests. |
 
 ## Supported Agents and Discovery Paths
 
@@ -142,7 +142,7 @@ clean-agents/
     ├── project-docs/
     │   ├── SKILL.md
     │   └── references/templates.md
-    └── handoff/SKILL.md                             # Thread close-out: repo snapshot, HANDOFF.md rewrite, next-chat prompt
+    └── handoff/SKILL.md                             # Thread close-out: repo snapshot, HANDOFF.md rewrite, optional restart prompt
 ```
 
 ## Validation and Budgets

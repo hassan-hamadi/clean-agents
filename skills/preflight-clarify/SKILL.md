@@ -1,19 +1,19 @@
 ---
 name: preflight-clarify
-description: "Use when a prompt is vague, a braindump, missing key constraints, or forces major trade-offs before editing files. Do NOT use for small, clear, reversible tasks or read-only Q&A."
+description: "Use before edits when an unresolved choice could materially change scope, behavior, or architecture. Do NOT use for clear tasks, routine implementation choices, or read-only Q&A."
 ---
 
 # Preflight Clarify
 
 ## Hard Rules (Read First)
 - **ALWAYS** inspect local project docs (`README.md`, `PLAN.md`, `HANDOFF.md`) and relevant source files before asking any question; never ask for facts already answered in the repo.
-- **NEVER** pause on small, specific, unambiguous, easily reversible requests; execute those directly.
-- **ALWAYS** pause before editing files when the prompt is a braindump, leaves critical constraints unstated, spans many files, or forces an irreversible architectural trade-off.
+- Resolve routine implementation choices from project conventions. Conversational wording and file count alone do not justify a pause.
+- Ask before affected edits only when different plausible answers would materially change scope, behavior, architecture, or risk. Keep independent work moving. Required permissions still apply.
 - **ALWAYS** flag potential safeguard limits upfront instead of discovering them mid-implementation.
-- **NEVER** ask more than 1 to 4 high-leverage questions; skip trivia and filler yes/no checks.
+- Ask only the questions needed to resolve the decision, up to four at once.
 
 ## Compact Preflight Format
-Before creating or modifying files, output four brief sections in plain language:
+For one straightforward decision, ask it directly and suggest a default when useful. For complex, interdependent decisions, use four brief sections:
 
 1. **Understood Goal:** 2 to 5 concrete bullets restating what you plan to build or change.
 2. **Planned File Touches:** Exact files or directories you expect to create, edit, or leave untouched.

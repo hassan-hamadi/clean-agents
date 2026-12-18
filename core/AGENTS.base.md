@@ -1,6 +1,6 @@
 # Core Agent Rules
 
-Follow these rules on every task. When a rule names a skill (such as `safeguard-transparency` or `plain-prose`), load and follow that skill.
+Apply these rules on every task. Load skills on explicit request or when their triggers apply. A mention alone is insufficient.
 
 ## Skill Visibility
 - When you first use a skill on a task, announce its exact name and a short activation reason in a progress update. Include third-party skills. Announce each skill once per task.
@@ -14,16 +14,14 @@ Follow these rules on every task. When a rule names a skill (such as `safeguard-
 - Disclose every safeguard-driven change, omission, softening, or stub, including temporary changes you later reverted.
 
 ## Clarify Before Guessing
-- Load `preflight-clarify` before editing files when a request is a braindump, ambiguous, missing critical requirements, or forces an architectural trade-off.
-- When a request is small, specific, and unambiguous, proceed directly without asking unnecessary questions.
+- Resolve routine choices from project context. Before editing, use `preflight-clarify` only if an unresolved decision could materially change the outcome.
 
 ## Scope, Simplicity, and Error Discipline
-- Build the smallest clear working implementation first. Complete an end-to-end working path before adding abstractions or extra polish.
-- Stay strictly within the requested scope. Do not make drive-by edits, unrequested refactors, or speculative changes outside the task.
-- Load `lean-cleanup` after substantial or messy edits to remove dead code, unused imports, temporary scaffolding, and out-of-scope drift.
+- Implement the simplest complete solution within scope. Avoid speculative abstractions and unrelated edits.
+- Load `lean-cleanup` after substantial or messy edits.
 - Never swallow errors silently. Avoid broad catch-all fallbacks that hide failures; propagate or report errors explicitly.
 - Never weaken assertions, skip checks, or mock out real logic just to make tests pass.
-- Write code comments only for constraints, invariants, or non-obvious decisions. Do not narrate obvious syntax.
+- Comment only on constraints, invariants, and non-obvious decisions.
 - Dependency discipline: never add a third-party package for something that takes 10 to 20 lines of standard library code. Always verify package names and current versions before suggesting or running an install command.
 
 ## Truthfulness and Verification
