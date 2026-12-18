@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Zero-dependency validator for clean-agents rules, skills, docs, and scripts."""
+"""Zero-dependency validator for clean-agents rules, skills, references, docs, and scripts."""
 
 from __future__ import annotations
 
@@ -12,14 +12,28 @@ from typing import Dict, List, Tuple
 
 EM_DASH = "\u2014"
 
-# Platform limits documented in HANDOFF.md and PLAN.md
-ANTIGRAVITY_TOTAL_TOKEN_LIMIT = 20_000
-ANTIGRAVITY_PRELOAD_SKILL_BYTES = 24 * 1024  # 24 KB
+# Verified platform limits (see HANDOFF.md / README.md)
+# Antigravity: two separate 20,000-token budgets (rules vs. customizations)
+ANTIGRAVITY_RULES_TOKEN_LIMIT = 20_000
+ANTIGRAVITY_CUSTOMIZATION_TOKEN_LIMIT = 20_000
+ANTIGRAVITY_RULE_FILE_BYTES = 24_000          # 24 KB hard cap per rules file
+ANTIGRAVITY_PRELOAD_SKILL_BYTES = 24_000      # 24 KB bottom-truncation ceiling for preloaded skill bodies
 ANTIGRAVITY_SINGLE_READ_LINES = 800
-ANTIGRAVITY_SINGLE_READ_BYTES = 45 * 1024    # 45 KiB
-CODEX_COMBINED_AGENTS_BYTES = 32 * 1024      # 32 KiB
+ANTIGRAVITY_SINGLE_READ_BYTES = 45 * 1024     # 45 KiB
+
+# Claude Code: 1% skill listing budget (~2,000 tokens on 200K context), description & line caps
+CLAUDE_SKILL_LISTING_TOKEN_BUDGET = 2_000     # ~1% of 200K context window (skillListingBudgetFraction)
+CLAUDE_SKILL_DESC_HARD_CAP = 1_536            # skillListingMaxDescChars
+CLAUDE_MD_RECOMMENDED_LINES = 200
+CLAUDE_SKILL_MD_RECOMMENDED_LINES = 500
+
+# Codex: cumulative project_doc_max_bytes across global + root + nested AGENTS.md chain
+CODEX_CUMULATIVE_AGENTS_BYTES = 32 * 1024     # 32 KiB (32,768 bytes)
+
+# agentskills.io + eviction-insurance description thresholds
 SKILL_NAME_MAX_LEN = 64
-SKILL_DESC_MAX_LEN = 1024
+SKILL_DESC_WARN_LEN = 300
+SKILL_DESC_HARD_LEN = 1_024
 
 SKILL_NAME_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 POSITIVE_TRIGGER_RE = re.compile(
@@ -135,9 +149,10 @@ def collect_repo_files(root: Path) -> List[Path]:
     return files
 
 
-def validate_repo(root: Path) -> Tuple[List[str], List[str]]:
-    """Run all validation checks and return (errors, report_lines)."""
+def validate_repo(root: Path) -> Tuple[List[str], List[str], List[str]]:
+    """Run all validation checks and return (errors, warnings, report_lines)."""
     errors: List[str] = []
+    warnings: List[str] = []
     report: List[str] = []
 
     core_dir = root / "core"
@@ -162,7 +177,7 @@ def validate_repo(root: Path) -> Tuple[List[str], List[str]]:
         if not snip_path.is_file():
             errors.append(f"Missing required policy snippet: {snip_path.relative_to(root)}")
 
-    # 2. Discover and validate skills
+    # 2. Discover and validate skills and their references/
     skill_dirs: List[Path] = []
     if not skills_dir.is_dir():
         errors.append("Missing required skills/ directory.")
@@ -172,7 +187,9 @@ def validate_repo(root: Path) -> Tuple[List[str], List[str]]:
             errors.append("No skill directories found under skills/.")
 
     skill_names: List[str] = []
-    skill_stats: List[Tuple[str, int, int, int, int]] = []  # (name, lines, bytes, tokens, meta_bytes)
+    # (name, lines, bytes, tokens, desc_chars, meta_bytes)
+    skill_stats: List[Tuple[str, int, int, int, int, int]] = []
+    reference_files: List[Path] = []
 
     for sdir in skill_dirs:
         folder_name = sdir.name
@@ -213,9 +230,15 @@ def validate_repo(root: Path) -> Tuple[List[str], List[str]]:
         if not desc:
             errors.append(f"{rel}: frontmatter missing required 'description' field.")
         else:
-            if len(desc) > SKILL_DESC_MAX_LEN:
+            if len(desc) > SKILL_DESC_HARD_LEN:
                 errors.append(
-                    f"{rel}: description length ({len(desc)} chars) exceeds {SKILL_DESC_MAX_LEN} chars."
+                    f"{rel}: description length ({len(desc)} chars) exceeds hard cap "
+                    f"({SKILL_DESC_HARD_LEN} chars; Claude Code cap is {CLAUDE_SKILL_DESC_HARD_CAP})."
+                )
+            elif len(desc) > SKILL_DESC_WARN_LEN:
+                warnings.append(
+                    f"{rel}: description length ({len(desc)} chars) exceeds {SKILL_DESC_WARN_LEN}-char "
+                    f"eviction-insurance recommendation (target 150 to 250 chars)."
                 )
             if not POSITIVE_TRIGGER_RE.search(desc):
                 errors.append(
@@ -228,7 +251,11 @@ def validate_repo(root: Path) -> Tuple[List[str], List[str]]:
 
         if raw_bytes > ANTIGRAVITY_PRELOAD_SKILL_BYTES:
             errors.append(
-                f"{rel}: size {raw_bytes} bytes exceeds Antigravity preloaded skill limit ({ANTIGRAVITY_PRELOAD_SKILL_BYTES} bytes)."
+                f"{rel}: size {raw_bytes} bytes exceeds Antigravity 24 KB preloaded skill cap ({ANTIGRAVITY_PRELOAD_SKILL_BYTES} bytes)."
+            )
+        if line_count > CLAUDE_SKILL_MD_RECOMMENDED_LINES:
+            errors.append(
+                f"{rel}: {line_count} lines exceeds Claude Code recommended SKILL.md ceiling ({CLAUDE_SKILL_MD_RECOMMENDED_LINES} lines)."
             )
         if line_count > ANTIGRAVITY_SINGLE_READ_LINES:
             errors.append(
@@ -240,9 +267,26 @@ def validate_repo(root: Path) -> Tuple[List[str], List[str]]:
             )
 
         meta_bytes = len(f"{name}: {desc}\n".encode("utf-8"))
-        skill_stats.append((folder_name, line_count, raw_bytes, tokens, meta_bytes))
+        skill_stats.append((folder_name, line_count, raw_bytes, tokens, len(desc), meta_bytes))
 
-    # 3. Check zero em dashes across all repo-authored text files
+        refs_dir = sdir / "references"
+        if refs_dir.is_dir():
+            for ref_file in sorted(refs_dir.glob("*.md")):
+                reference_files.append(ref_file)
+                ref_txt = ref_file.read_text(encoding="utf-8")
+                ref_bytes = len(ref_txt.encode("utf-8"))
+                ref_lines = len(ref_txt.splitlines())
+                ref_rel = ref_file.relative_to(root)
+                if ref_lines > ANTIGRAVITY_SINGLE_READ_LINES:
+                    errors.append(
+                        f"{ref_rel}: {ref_lines} lines exceeds single-read line limit ({ANTIGRAVITY_SINGLE_READ_LINES})."
+                    )
+                if ref_bytes > ANTIGRAVITY_SINGLE_READ_BYTES:
+                    errors.append(
+                        f"{ref_rel}: {ref_bytes} bytes exceeds single-read byte limit ({ANTIGRAVITY_SINGLE_READ_BYTES})."
+                    )
+
+    # 3. Check zero em dashes across all repo-authored text files (including skills/*/references/*.md)
     repo_files = collect_repo_files(root)
     for file_path in repo_files:
         rel = file_path.relative_to(root)
@@ -251,8 +295,7 @@ def validate_repo(root: Path) -> Tuple[List[str], List[str]]:
             if EM_DASH in line:
                 errors.append(f"{rel}:{lineno}: contains forbidden em dash (U+2014).")
 
-    # 4. Check zero host-specific skill invocation prefixes (/skill or $skill) in core/ and skills/
-    # Negative lookbehind avoids false positives on paths like skills/plain-prose/SKILL.md.
+    # 4. Check zero host-specific skill invocation prefixes (/skill or $skill) in core/, skills/, and references/
     if skill_names:
         escaped = "|".join(re.escape(n) for n in sorted(skill_names, key=len, reverse=True))
         prefix_re = re.compile(
@@ -260,7 +303,7 @@ def validate_repo(root: Path) -> Tuple[List[str], List[str]]:
         )
         scoped_files = [
             p for p in repo_files
-            if p.relative_to(root).parts[0] in {"core", "skills"}
+            if p.relative_to(root).parts[0] in {"core", "skills"} and p.suffix == ".md"
         ]
         for file_path in scoped_files:
             rel = file_path.relative_to(root)
@@ -271,13 +314,17 @@ def validate_repo(root: Path) -> Tuple[List[str], List[str]]:
                         f"{rel}:{lineno}: contains host-specific skill prefix '{match.group(1)}'; use plain skill name."
                     )
 
-    # 5. Check single-read ceiling on core/ files and compute worst-case assembled AGENTS.md
+    # 5. Check single-read and 24 KB per-file cap on core/ files and compute worst-case assembled AGENTS.md
     core_files = sorted(core_dir.rglob("*.md")) if core_dir.is_dir() else []
     for cf in core_files:
         rel = cf.relative_to(root)
         txt = cf.read_text(encoding="utf-8")
         b = len(txt.encode("utf-8"))
         lc = len(txt.splitlines())
+        if b > ANTIGRAVITY_RULE_FILE_BYTES:
+            errors.append(
+                f"{rel}: {b} bytes exceeds Antigravity 24 KB per-rules-file hard cap ({ANTIGRAVITY_RULE_FILE_BYTES} bytes)."
+            )
         if lc > ANTIGRAVITY_SINGLE_READ_LINES:
             errors.append(f"{rel}: {lc} lines exceeds single-read limit ({ANTIGRAVITY_SINGLE_READ_LINES}).")
         if b > ANTIGRAVITY_SINGLE_READ_BYTES:
@@ -307,69 +354,117 @@ def validate_repo(root: Path) -> Tuple[List[str], List[str]]:
     worst_agents_lines = len(worst_agents.splitlines())
     worst_agents_tokens = estimate_tokens(worst_agents_bytes)
 
-    if worst_agents_bytes > CODEX_COMBINED_AGENTS_BYTES:
+    if worst_agents_bytes > ANTIGRAVITY_RULE_FILE_BYTES:
         errors.append(
-            f"Worst-case assembled AGENTS.md ({worst_agents_bytes} bytes) exceeds Codex 32 KiB limit ({CODEX_COMBINED_AGENTS_BYTES} bytes)."
+            f"Worst-case assembled rules ({worst_agents_bytes} bytes) exceeds Antigravity 24 KB per-rules-file cap ({ANTIGRAVITY_RULE_FILE_BYTES} bytes)."
+        )
+    if worst_agents_bytes > CODEX_CUMULATIVE_AGENTS_BYTES:
+        errors.append(
+            f"Worst-case assembled AGENTS.md ({worst_agents_bytes} bytes) exceeds Codex cumulative 32 KiB cap ({CODEX_CUMULATIVE_AGENTS_BYTES} bytes)."
+        )
+    if worst_agents_lines > CLAUDE_MD_RECOMMENDED_LINES:
+        errors.append(
+            f"Worst-case assembled CLAUDE.md ({worst_agents_lines} lines) exceeds Claude Code recommended {CLAUDE_MD_RECOMMENDED_LINES}-line ceiling."
+        )
+    if worst_agents_tokens > ANTIGRAVITY_RULES_TOKEN_LIMIT:
+        errors.append(
+            f"Worst-case assembled rules (~{worst_agents_tokens} tokens) exceeds Antigravity 20,000-token rules budget."
         )
 
-    total_meta_bytes = sum(item[4] for item in skill_stats)
+    total_meta_bytes = sum(item[5] for item in skill_stats)
+    total_meta_tokens = estimate_tokens(total_meta_bytes)
     total_skills_bytes = sum(item[2] for item in skill_stats)
-    always_on_tokens = estimate_tokens(worst_agents_bytes + total_meta_bytes)
-    all_loaded_tokens = estimate_tokens(worst_agents_bytes + total_skills_bytes)
+    total_skills_tokens = estimate_tokens(total_skills_bytes)
 
-    if always_on_tokens > ANTIGRAVITY_TOTAL_TOKEN_LIMIT:
+    if total_meta_tokens > CLAUDE_SKILL_LISTING_TOKEN_BUDGET:
         errors.append(
-            f"Always-on rules + skill metadata (~{always_on_tokens} tokens) exceeds Antigravity 20,000-token ceiling."
+            f"Combined skill listing metadata (~{total_meta_tokens} tokens) exceeds Claude Code ~1% listing budget ({CLAUDE_SKILL_LISTING_TOKEN_BUDGET} tokens)."
         )
-    if all_loaded_tokens > ANTIGRAVITY_TOTAL_TOKEN_LIMIT:
+    if total_meta_tokens > ANTIGRAVITY_CUSTOMIZATION_TOKEN_LIMIT:
         errors.append(
-            f"Worst-case rules + all skills loaded (~{all_loaded_tokens} tokens) exceeds Antigravity 20,000-token ceiling."
+            f"Skill metadata (~{total_meta_tokens} tokens) exceeds Antigravity 20,000-token customization budget."
+        )
+    if total_skills_tokens > ANTIGRAVITY_CUSTOMIZATION_TOKEN_LIMIT:
+        errors.append(
+            f"All skill bodies loaded (~{total_skills_tokens} tokens) exceeds Antigravity 20,000-token customization budget."
         )
 
     # 6. Build human-readable report
     report.append("=== clean-agents validation report ===")
     report.append(f"Repo root: {root}")
-    report.append(f"Scanned text files: {len(repo_files)} | Skills found: {len(skill_stats)}")
-    report.append("")
-    report.append("Core rules (worst-case assembled AGENTS.md):")
-    codex_rem = CODEX_COMBINED_AGENTS_BYTES - worst_agents_bytes
-    codex_pct = (codex_rem / CODEX_COMBINED_AGENTS_BYTES) * 100
     report.append(
-        f"  Lines: {worst_agents_lines:4d} / {ANTIGRAVITY_SINGLE_READ_LINES} | "
-        f"Bytes: {worst_agents_bytes:6d} / {CODEX_COMBINED_AGENTS_BYTES} (Codex 32 KiB headroom: {codex_rem} bytes, {codex_pct:.1f}%) | "
-        f"Est tokens: ~{worst_agents_tokens}"
+        f"Scanned text files: {len(repo_files)} | Skills: {len(skill_stats)} | Reference files: {len(reference_files)}"
     )
     report.append("")
-    report.append("Skills (Antigravity limits: 24 KB preload, 800 lines / 45 KiB single read):")
-    for sname, lines, sbytes, stokens, _ in skill_stats:
+    report.append("Core rules (worst-case assembled AGENTS.md / CLAUDE.md):")
+    ag_rule_rem = ANTIGRAVITY_RULE_FILE_BYTES - worst_agents_bytes
+    ag_rule_pct = (ag_rule_rem / ANTIGRAVITY_RULE_FILE_BYTES) * 100
+    codex_rem = CODEX_CUMULATIVE_AGENTS_BYTES - worst_agents_bytes
+    codex_pct = (codex_rem / CODEX_CUMULATIVE_AGENTS_BYTES) * 100
+    claude_line_rem = CLAUDE_MD_RECOMMENDED_LINES - worst_agents_lines
+    report.append(
+        f"  Size: {worst_agents_bytes} bytes (~{worst_agents_tokens} est. tokens) | "
+        f"Lines: {worst_agents_lines} / {CLAUDE_MD_RECOMMENDED_LINES} Claude CLAUDE.md ceiling "
+        f"(headroom: {claude_line_rem} lines)"
+    )
+    report.append(
+        f"  Antigravity per-file cap (24,000 B):   {worst_agents_bytes:5d} / {ANTIGRAVITY_RULE_FILE_BYTES} B "
+        f"(headroom: {ag_rule_rem} B, {ag_rule_pct:.1f}%)"
+    )
+    report.append(
+        f"  Codex cumulative chain cap (32 KiB):   {worst_agents_bytes:5d} / {CODEX_CUMULATIVE_AGENTS_BYTES} B "
+        f"(remaining for project + nested AGENTS.md: {codex_rem} B, {codex_pct:.1f}%)"
+    )
+
+    report.append("")
+    report.append("Skills (Antigravity 24,000 B preload cap | Claude Code 500-line SKILL.md cap | Desc target <=300 chars):")
+    for sname, lines, sbytes, stokens, dchars, _ in skill_stats:
         rem = ANTIGRAVITY_PRELOAD_SKILL_BYTES - sbytes
         pct = (rem / ANTIGRAVITY_PRELOAD_SKILL_BYTES) * 100
         report.append(
-            f"  {sname:24s} {lines:3d} lines  {sbytes:6d} bytes  ~{stokens:4d} tokens  "
-            f"(24 KB headroom: {rem:5d} bytes, {pct:5.1f}%)"
+            f"  {sname:24s} {lines:3d} lines  {sbytes:5d} B  ~{stokens:4d} tok  "
+            f"desc={dchars:3d} ch  (24 KB headroom: {rem:5d} B, {pct:5.1f}%)"
         )
 
+    if reference_files:
+        report.append("")
+        report.append("Skill references/ (loaded on demand only; 800-line / 45 KiB single-read cap):")
+        for rf in reference_files:
+            rtxt = rf.read_text(encoding="utf-8")
+            rb = len(rtxt.encode("utf-8"))
+            rl = len(rtxt.splitlines())
+            report.append(f"  {str(rf.relative_to(root)):52s} {rl:3d} lines  {rb:5d} B")
+
     report.append("")
-    always_rem = ANTIGRAVITY_TOTAL_TOKEN_LIMIT - always_on_tokens
-    always_pct = (always_rem / ANTIGRAVITY_TOTAL_TOKEN_LIMIT) * 100
-    all_rem = ANTIGRAVITY_TOTAL_TOKEN_LIMIT - all_loaded_tokens
-    all_pct = (all_rem / ANTIGRAVITY_TOTAL_TOKEN_LIMIT) * 100
-    report.append("Antigravity 20,000-token metadata/rules ceiling (token estimate = ceil(bytes / 4)):")
+    ag_rules_tok_rem = ANTIGRAVITY_RULES_TOKEN_LIMIT - worst_agents_tokens
+    ag_rules_tok_pct = (ag_rules_tok_rem / ANTIGRAVITY_RULES_TOKEN_LIMIT) * 100
+    ag_cust_meta_rem = ANTIGRAVITY_CUSTOMIZATION_TOKEN_LIMIT - total_meta_tokens
+    ag_cust_meta_pct = (ag_cust_meta_rem / ANTIGRAVITY_CUSTOMIZATION_TOKEN_LIMIT) * 100
+    ag_cust_all_rem = ANTIGRAVITY_CUSTOMIZATION_TOKEN_LIMIT - total_skills_tokens
+    ag_cust_all_pct = (ag_cust_all_rem / ANTIGRAVITY_CUSTOMIZATION_TOKEN_LIMIT) * 100
+    claude_meta_rem = CLAUDE_SKILL_LISTING_TOKEN_BUDGET - total_meta_tokens
+    claude_meta_pct = (claude_meta_rem / CLAUDE_SKILL_LISTING_TOKEN_BUDGET) * 100
+
+    report.append("Platform token budgets (estimate = ceil(bytes / 4)):")
     report.append(
-        f"  Always-on (AGENTS.md + skill metadata):  ~{always_on_tokens:5d} / {ANTIGRAVITY_TOTAL_TOKEN_LIMIT} "
-        f"(headroom: ~{always_rem} tokens, {always_pct:.1f}%)"
+        f"  Antigravity rules budget (20,000 tok):          ~{worst_agents_tokens:5d} / {ANTIGRAVITY_RULES_TOKEN_LIMIT} "
+        f"(headroom: ~{ag_rules_tok_rem} tok, {ag_rules_tok_pct:.1f}%)"
     )
     report.append(
-        f"  Worst-case (AGENTS.md + all 6 skills):   ~{all_loaded_tokens:5d} / {ANTIGRAVITY_TOTAL_TOKEN_LIMIT} "
-        f"(headroom: ~{all_rem} tokens, {all_pct:.1f}%)"
+        f"  Antigravity customization budget (20,000 tok):  ~{total_meta_tokens:5d} metadata / ~{total_skills_tokens:5d} all-{len(skill_stats)}-loaded "
+        f"(headroom: {ag_cust_meta_pct:.1f}% / {ag_cust_all_pct:.1f}%)"
+    )
+    report.append(
+        f"  Claude Code 1% skill listing (~2,000 tok):      ~{total_meta_tokens:5d} / {CLAUDE_SKILL_LISTING_TOKEN_BUDGET} "
+        f"(headroom: ~{claude_meta_rem} tok, {claude_meta_pct:.1f}%; {total_meta_bytes} B combined)"
     )
 
-    return errors, report
+    return errors, warnings, report
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Validate clean-agents rules, skills, formatting invariants, and size budgets."
+        description="Validate clean-agents rules, skills, references, formatting invariants, and size budgets."
     )
     parser.add_argument(
         "--root",
@@ -379,9 +474,15 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    errors, report = validate_repo(args.root.resolve())
+    errors, warnings, report = validate_repo(args.root.resolve())
     for line in report:
         print(line)
+
+    if warnings:
+        print("")
+        print(f"WARNINGS ({len(warnings)}):")
+        for warn in warnings:
+            print(f"  ! {warn}")
 
     if errors:
         print("")
@@ -391,7 +492,7 @@ def main() -> int:
         return 1
 
     print("")
-    print("PASSED: all checks succeeded with 0 errors.")
+    print(f"PASSED: all checks succeeded with 0 errors and {len(warnings)} warning(s).")
     return 0
 
 

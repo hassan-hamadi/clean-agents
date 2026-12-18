@@ -8,16 +8,26 @@ from __future__ import annotations
 
 import argparse
 import errno
+import json
+import math
 import os
 import shutil
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 BEGIN_MARKER = "<!-- BEGIN CLEAN-AGENTS -->"
 END_MARKER = "<!-- END CLEAN-AGENTS -->"
 MANAGED_SKILL_MARKER = ".clean-agents-managed"
+CLAUDE_POINTER_CONTENT = "@AGENTS.md\n"
+STATE_VERSION = 1
+
+CODEX_CUMULATIVE_AGENTS_BYTES = 32 * 1024
+CLAUDE_SKILL_LISTING_TOKEN_BUDGET = 2_000
+CLAUDE_SKILL_DESC_WARN_LEN = 300
+CLAUDE_SKILL_DESC_HARD_CAP = 1_536
+DOCTOR_IGNORED_DIRS = {".git", "__pycache__", ".venv", "venv", "node_modules"}
 
 AGENT_ORDER = [
     "antigravity",
@@ -59,15 +69,19 @@ class InstallOptions:
     docs_auto: bool
     dedupe_skills: str  # "dedupe", "shared", or "keep"
     dedupe_rules: str  # "shared" or "keep"
+    claude_pointer: bool
     dry_run: bool
     uninstall: bool
     yes: bool
     interactive: bool
+    track_all_skills: bool = False
+    custom_home: bool = False
 
 
 @dataclass
 class TargetPlan:
     rule_targets: Dict[Path, List[str]] = field(default_factory=dict)
+    pointer_rule_targets: Set[Path] = field(default_factory=set)
     skill_dir_targets: Dict[Path, List[str]] = field(default_factory=dict)
     notes: List[str] = field(default_factory=list)
     duplicate_skill_warnings: List[str] = field(default_factory=list)
@@ -111,7 +125,11 @@ def wrap_managed_block(content: str) -> str:
     return f"{BEGIN_MARKER}\n{content.rstrip()}\n{END_MARKER}\n"
 
 
-def update_managed_text(existing: Optional[str], block: str) -> Tuple[str, str]:
+def update_managed_text(
+    existing: Optional[str],
+    block: str,
+    prepend: bool = False,
+) -> Tuple[str, str]:
     """Return (new_text, action_label) for managed-marker insertion/update."""
     if existing is None or existing == "":
         return block, "create with managed block"
@@ -139,6 +157,11 @@ def update_managed_text(existing: Optional[str], block: str) -> Tuple[str, str]:
         new_text = existing[:start] + block + existing[end_after:]
         action = "no change (already up to date)" if new_text == existing else "update managed block"
         return new_text, action
+
+    if prepend:
+        trimmed_top = existing.lstrip("\r\n")
+        sep = "\n" if trimmed_top else ""
+        return f"{block}{sep}{trimmed_top}", "prepend managed block"
 
     trimmed = existing.rstrip("\r\n")
     sep = "\n\n" if trimmed else ""
@@ -494,8 +517,10 @@ def build_plan(opts: InstallOptions) -> TargetPlan:
         # Resolve skill directory overlaps (or explicit shared-directory consolidation)
         if opts.dedupe_skills == "shared" or (skill_warns and opts.dedupe_skills == "dedupe"):
             shared_dir = shared_skills_dir(opts.scope, opts.home_dir, opts.project_dir)
-
-            if opts.dedupe_skills == "shared":
+            scanners_of_shared = [
+                label for _, label in effective if shared_dir in effective_scanned_skills[label]
+            ]
+            if opts.dedupe_skills == "shared" or len(scanners_of_shared) >= 2:
                 rebuilt: Dict[Path, List[str]] = {}
                 skipped_native: List[Path] = []
                 for _, label in effective:
@@ -516,32 +541,8 @@ def build_plan(opts: InstallOptions) -> TargetPlan:
                     plan.notes.append(
                         f"Deduplicated skill target: consolidated into {shared_dir} (skipped {joined})."
                     )
-            elif opts.dedupe_skills == "dedupe":
-                scanners_of_shared = [
-                    label for _, label in effective if shared_dir in effective_scanned_skills[label]
-                ]
-                if len(scanners_of_shared) >= 2:
-                    rebuilt = {}
-                    skipped_native = []
-                    for _, label in effective:
-                        s_skills = effective_scanned_skills[label]
-                        for sd in effective_primary_skills[label]:
-                            if shared_dir in s_skills and sd != shared_dir:
-                                if sd not in skipped_native:
-                                    skipped_native.append(sd)
-                                target_dir = shared_dir
-                            else:
-                                target_dir = sd
-                            rebuilt.setdefault(target_dir, [])
-                            if label not in rebuilt[target_dir]:
-                                rebuilt[target_dir].append(label)
-                    raw_skills = rebuilt
-                    if skipped_native:
-                        joined = ", ".join(str(p) for p in skipped_native)
-                        plan.notes.append(
-                            f"Deduplicated skill target: consolidated into {shared_dir} (skipped {joined})."
-                        )
 
+            if opts.dedupe_skills == "dedupe":
                 # Drop any remaining native dir when every owner already scans another planned directory.
                 changed = True
                 while changed:
@@ -573,6 +574,24 @@ def build_plan(opts: InstallOptions) -> TargetPlan:
         )
         plan.duplicate_skill_warnings = rem_skill_warns
         plan.rule_overlap_warnings = rem_rule_warns
+
+        if opts.claude_pointer:
+            for rf in list(raw_rules.keys()):
+                if rf.name != "CLAUDE.md":
+                    continue
+                sibling_agents = rf.parent / "AGENTS.md"
+                eligible = opts.scope == "project" or sibling_agents in raw_rules or sibling_agents.is_file()
+                if not eligible:
+                    plan.notes.append(
+                        f"Skipped @AGENTS.md pointer for {rf}: no sibling {sibling_agents} is planned or present at global scope."
+                    )
+                    continue
+                plan.pointer_rule_targets.add(rf)
+                if sibling_agents not in raw_rules and not sibling_agents.is_file():
+                    raw_rules[sibling_agents] = ["Claude Code (via @AGENTS.md)"]
+                plan.notes.append(
+                    f"Using 1-line '@AGENTS.md' pointer at the top of {rf} instead of duplicating full rules."
+                )
     else:
         for concrete_agent, label in effective:
             _, scanned_rules, _, scanned_skills, _ = get_agent_paths(
@@ -589,6 +608,16 @@ def build_plan(opts: InstallOptions) -> TargetPlan:
                     if label not in raw_skills[sd]:
                         raw_skills[sd].append(label)
 
+        for rf in list(raw_rules.keys()):
+            if rf.name == "CLAUDE.md" and rf.is_file():
+                txt = rf.read_text(encoding="utf-8")
+                sibling_agents = rf.parent / "AGENTS.md"
+                if "@AGENTS.md" in txt and sibling_agents.is_file() and sibling_agents not in raw_rules:
+                    if BEGIN_MARKER in sibling_agents.read_text(encoding="utf-8"):
+                        plan.notes.append(
+                            f"{rf} points to managed {sibling_agents}; run --uninstall for project-local/codex too if you want {sibling_agents} removed."
+                        )
+
     plan.rule_targets = dict(sorted(raw_rules.items(), key=lambda kv: str(kv[0])))
     plan.skill_dir_targets = dict(sorted(raw_skills.items(), key=lambda kv: str(kv[0])))
     return plan
@@ -598,13 +627,16 @@ def is_managed_skill_target(target: Path, repo_root: Path, skill_name: str) -> b
     """Return True if target is a symlink or copy installed by clean-agents."""
     expected_src = (repo_root / "skills" / skill_name).resolve()
     if target.is_symlink():
+        resolved: Optional[Path] = None
         try:
             resolved = target.resolve()
-            if resolved == expected_src:
-                return True
-        except OSError:
-            pass
-        # Broken symlink pointing into skills/<skill_name>
+        except RuntimeError:
+            resolved = None
+        except OSError as exc:
+            if exc.errno != errno.ELOOP:
+                raise
+        if resolved == expected_src:
+            return True
         raw_link = os.readlink(target)
         return Path(raw_link).name == skill_name and "skills" in Path(raw_link).parts
     if target.is_dir():
@@ -795,10 +827,12 @@ def gather_interactive_options(
             docs_auto=True,
             dedupe_skills="keep",
             dedupe_rules="keep",
+            claude_pointer=False,
             dry_run=args.dry_run,
             uninstall=True,
             yes=args.yes,
             interactive=True,
+            custom_home=args.home_dir is not None,
         )
 
     # 3. Install mode
@@ -837,9 +871,11 @@ def gather_interactive_options(
     # 5. Skill selection
     if args.skills:
         skills = parse_skills_arg(args.skills, all_skills)
+        track_all_skills = args.skills.strip().lower() == "all"
     else:
         if prompt_yes_no(f"\n5. Install all {len(all_skills)} skills ({', '.join(all_skills)})?", default=True):
             skills = list(all_skills)
+            track_all_skills = True
         else:
             skill_choices = [(s, s) for s in all_skills]
             skills = prompt_multi_choice(
@@ -847,6 +883,7 @@ def gather_interactive_options(
                 skill_choices,
                 default_indices=list(range(len(all_skills))),
             )
+            track_all_skills = False
 
     # 6. Policy toggles
     if args.footer:
@@ -907,12 +944,29 @@ def gather_interactive_options(
         docs_auto=docs_auto,
         dedupe_skills="keep",
         dedupe_rules="keep",
+        claude_pointer=False,
         dry_run=args.dry_run,
         uninstall=False,
         yes=args.yes,
         interactive=True,
     )
     probe_plan = build_plan(probe_opts)
+
+    claude_pointer = bool(args.claude_pointer) if args.claude_pointer is not None else False
+    eligible_claude_files = [
+        rf for rf in probe_plan.rule_targets
+        if rf.name == "CLAUDE.md"
+        and (scope == "project" or (rf.parent / "AGENTS.md") in probe_plan.rule_targets or (rf.parent / "AGENTS.md").is_file())
+    ]
+    if eligible_claude_files and args.claude_pointer is None:
+        has_sibling_agents = any(
+            (rf.parent / "AGENTS.md") in probe_plan.rule_targets or (rf.parent / "AGENTS.md").is_file()
+            for rf in eligible_claude_files
+        )
+        claude_pointer = prompt_yes_no(
+            "\nUse a 1-line '@AGENTS.md' pointer at the top of CLAUDE.md instead of duplicating full rules?",
+            default=has_sibling_agents,
+        )
 
     if probe_plan.duplicate_skill_warnings and not args.dedupe_skills:
         print("\nWARNING: Duplicate skill loading detected for your selected agents:")
@@ -957,10 +1011,13 @@ def gather_interactive_options(
         docs_auto=docs_auto,
         dedupe_skills=dedupe_skills,
         dedupe_rules=dedupe_rules,
+        claude_pointer=claude_pointer,
         dry_run=args.dry_run,
         uninstall=False,
         yes=args.yes,
         interactive=True,
+        track_all_skills=track_all_skills,
+        custom_home=args.home_dir is not None,
     )
 
 
@@ -1008,7 +1065,12 @@ def parse_skills_arg(raw: str, all_skills: List[str]) -> List[str]:
     return [x for x in items if not (x in seen or seen.add(x))]
 
 
-def preview_rule_action(rule_path: Path, opts: InstallOptions, block: str, assembled: str) -> str:
+def preview_rule_action(
+    rule_path: Path,
+    opts: InstallOptions,
+    block: str,
+    is_pointer: bool = False,
+) -> str:
     if opts.uninstall:
         if not rule_path.is_file():
             return "skip (file not found)"
@@ -1016,14 +1078,20 @@ def preview_rule_action(rule_path: Path, opts: InstallOptions, block: str, assem
         _, action = strip_managed_text(existing)
         return action
 
+    suffix = " (@AGENTS.md pointer)" if is_pointer else ""
     if opts.rule_mode == "overwrite":
         if rule_path.is_file():
-            return "overwrite (backup to .bak first)" if opts.backup else "overwrite (no backup)"
-        return "create file"
+            return (
+                f"overwrite{suffix} (backup to .bak first)"
+                if opts.backup
+                else f"overwrite{suffix} (no backup)"
+            )
+        return f"create file{suffix}"
 
+    target_block = wrap_managed_block(CLAUDE_POINTER_CONTENT) if is_pointer else block
     existing = rule_path.read_text(encoding="utf-8") if rule_path.is_file() else None
-    _, action = update_managed_text(existing, block)
-    return action
+    _, action = update_managed_text(existing, target_block, prepend=is_pointer)
+    return f"{action}{suffix}" if suffix and not action.startswith("no change") else action
 
 
 def preview_skill_action(
@@ -1090,7 +1158,8 @@ def print_summary(
         print("  (none)")
     else:
         for rf, owners in plan.rule_targets.items():
-            action = preview_rule_action(rf, opts, block, assembled)
+            is_ptr = rf in plan.pointer_rule_targets
+            action = preview_rule_action(rf, opts, block, is_pointer=is_ptr)
             print(f"  - {rf}  [{', '.join(owners)}] -> {action}")
 
     print("\nSkill directories:")
@@ -1102,6 +1171,13 @@ def print_summary(
             for sk in opts.skills:
                 action = preview_skill_action(sdir, sk, repo_root, opts)
                 print(f"      * {sk} -> {action}")
+
+    state_path = get_state_file_path(opts.scope, opts.home_dir, opts.project_dir, opts.custom_home)
+    if opts.uninstall:
+        if state_path.is_file():
+            print(f"\nState file:\n  - {state_path} -> clean up saved install state")
+    else:
+        print(f"\nState file:\n  - {state_path} -> save install selections for --update")
 
 
 def apply_plan(
@@ -1134,20 +1210,25 @@ def apply_plan(
             continue
 
         rf.parent.mkdir(parents=True, exist_ok=True)
+        is_ptr = rf in plan.pointer_rule_targets
+        raw_content = CLAUDE_POINTER_CONTENT if is_ptr else assembled
+        target_block = wrap_managed_block(CLAUDE_POINTER_CONTENT) if is_ptr else block
         if opts.rule_mode == "overwrite":
             if rf.is_file() and opts.backup:
                 bak_path = rf.with_name(rf.name + ".bak")
                 shutil.copy2(rf, bak_path)
                 print(f"  [backup] {bak_path}")
-            rf.write_text(assembled, encoding="utf-8")
-            print(f"  [wrote] {rf} (overwrite)")
+            rf.write_text(raw_content, encoding="utf-8")
+            label = "overwrite, @AGENTS.md pointer" if is_ptr else "overwrite"
+            print(f"  [wrote] {rf} ({label})")
             changes += 1
         else:
             existing = rf.read_text(encoding="utf-8") if rf.is_file() else None
-            new_text, action = update_managed_text(existing, block)
+            new_text, action = update_managed_text(existing, target_block, prepend=is_ptr)
             if existing != new_text:
                 rf.write_text(new_text, encoding="utf-8")
-                print(f"  [wrote] {rf} ({action})")
+                suffix = ", @AGENTS.md pointer" if is_ptr else ""
+                print(f"  [wrote] {rf} ({action}{suffix})")
                 changes += 1
             else:
                 print(f"  [ok] {rf} ({action})")
@@ -1218,13 +1299,515 @@ def apply_plan(
                 print(f"  [copy] {dst}")
                 changes += 1
 
+    state_path = get_state_file_path(opts.scope, opts.home_dir, opts.project_dir, opts.custom_home)
+    if opts.uninstall:
+        state_msg = cleanup_state_on_uninstall(state_path, opts.agents)
+        if state_msg:
+            print(f"  [state] {state_msg}")
+            changes += 1
+    else:
+        save_state(state_path, opts)
+        print(f"  [state] saved install selections to {state_path}")
+
     print(f"\nDone. Applied {changes} change(s).")
+    return 0
+
+
+def get_state_file_path(
+    scope: str,
+    home_dir: Path,
+    project_dir: Path,
+    custom_home: bool = False,
+) -> Path:
+    if scope == "project":
+        return project_dir / ".agents" / "clean-agents-state.json"
+    if os.name == "nt" and not custom_home and os.environ.get("APPDATA"):
+        return Path(os.environ["APPDATA"]) / "clean-agents" / "state.json"
+    return home_dir / ".config" / "clean-agents" / "state.json"
+
+
+def save_state(state_path: Path, opts: InstallOptions) -> None:
+    payload: Dict[str, Any] = {
+        "version": STATE_VERSION,
+        "agents": list(opts.agents),
+        "t3_providers": list(opts.t3_providers),
+        "scope": opts.scope,
+        "project_dir": str(opts.project_dir),
+        "mode": opts.mode,
+        "fallback_copy": bool(opts.fallback_copy),
+        "rule_mode": opts.rule_mode,
+        "backup": bool(opts.backup),
+        "claude_pointer": bool(opts.claude_pointer),
+        "track_all_skills": bool(opts.track_all_skills),
+        "skills": list(opts.skills),
+        "footer": opts.footer,
+        "git_policy": opts.git_policy,
+        "docs_auto": bool(opts.docs_auto),
+        "dedupe_skills": opts.dedupe_skills,
+        "dedupe_rules": opts.dedupe_rules,
+    }
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    state_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+
+
+def load_state(state_path: Path) -> Dict[str, Any]:
+    try:
+        raw = json.loads(state_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Failed to read saved state at {state_path}: {exc}") from exc
+    if not isinstance(raw, dict) or not raw.get("agents") or raw.get("scope") not in {"global", "project"}:
+        raise ValueError(
+            f"Saved state at {state_path} is missing required fields ('agents', 'scope'); re-run a normal install."
+        )
+    return raw
+
+
+def cleanup_state_on_uninstall(state_path: Path, uninstalled_agents: Sequence[str]) -> Optional[str]:
+    if not state_path.is_file():
+        return None
+    try:
+        data = load_state(state_path)
+    except ValueError:
+        state_path.unlink()
+        return f"removed invalid state file {state_path}"
+
+    saved_agents = [a for a in data.get("agents", []) if isinstance(a, str)]
+    remaining = [a for a in saved_agents if a not in uninstalled_agents]
+    if remaining:
+        data["agents"] = remaining
+        state_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        return f"updated {state_path} (remaining agents: {', '.join(remaining)})"
+
+    state_path.unlink()
+    # Remove empty global clean-agents config directory if we created it.
+    if state_path.parent.name == "clean-agents":
+        try:
+            state_path.parent.rmdir()
+        except OSError as exc:
+            if exc.errno not in {errno.ENOTEMPTY, errno.EEXIST, errno.ENOENT}:
+                raise
+    return f"removed {state_path}"
+
+
+def resolve_update_state_paths(
+    args: argparse.Namespace,
+    home_dir: Path,
+    default_project_dir: Path,
+    custom_home: bool,
+) -> List[Path]:
+    proj_dir = args.project_dir.resolve() if args.project_dir else default_project_dir
+    proj_state = get_state_file_path("project", home_dir, proj_dir, custom_home)
+    global_state = get_state_file_path("global", home_dir, proj_dir, custom_home)
+
+    if args.scope == "project" or (args.project_dir is not None and args.scope != "global"):
+        if proj_state.is_file():
+            return [proj_state]
+        print(
+            f"No saved project install state found at {proj_state}.\n"
+            "Run a normal interactive install first (for example: ./install.sh) to save your preferences.",
+            file=sys.stderr,
+        )
+        return []
+
+    if args.scope == "global":
+        if global_state.is_file():
+            return [global_state]
+        print(
+            f"No saved global install state found at {global_state}.\n"
+            "Run a normal interactive install first (for example: ./install.sh) to save your preferences.",
+            file=sys.stderr,
+        )
+        return []
+
+    has_proj = proj_state.is_file()
+    has_global = global_state.is_file()
+    if not has_proj and not has_global:
+        print(
+            "No saved clean-agents install state found.\n"
+            f"Checked:\n  - {proj_state}\n  - {global_state}\n"
+            "Run a normal interactive install first (for example: ./install.sh) to save your preferences.",
+            file=sys.stderr,
+        )
+        return []
+    if has_proj and not has_global:
+        return [proj_state]
+    if has_global and not has_proj:
+        return [global_state]
+
+    # Both exist
+    if args.yes or args.dry_run:
+        print(f"Note: both global ({global_state}) and project ({proj_state}) state files exist; updating global (pass --scope project to update project state).")
+        return [global_state]
+
+    choice = prompt_single_choice(
+        "Both global and project saved install states were found. Which would you like to update?",
+        [
+            ("global", f"Global ({global_state})"),
+            ("project", f"Project ({proj_state})"),
+            ("both", "Both global and project"),
+        ],
+        default_idx=0,
+    )
+    if choice == "both":
+        return [global_state, proj_state]
+    return [global_state] if choice == "global" else [proj_state]
+
+
+def run_update(
+    args: argparse.Namespace,
+    repo_root: Path,
+    all_skills: List[str],
+    home_dir: Path,
+    default_project_dir: Path,
+) -> int:
+    custom_home = args.home_dir is not None
+    state_paths = resolve_update_state_paths(args, home_dir, default_project_dir, custom_home)
+    if not state_paths:
+        return 1
+
+    for state_path in state_paths:
+        data = load_state(state_path)
+        scope = str(data["scope"])
+        agents = parse_csv_agents(",".join(data["agents"]))
+        raw_t3 = data.get("t3_providers") or ["codex", "claude"]
+        t3_providers = parse_t3_providers(",".join(raw_t3))
+
+        if scope == "project":
+            # Derive project dir from state_path (<project>/.agents/clean-agents-state.json) so moved repos still work.
+            project_dir = state_path.parent.parent.resolve()
+        else:
+            saved_proj = data.get("project_dir")
+            project_dir = Path(saved_proj).resolve() if saved_proj else default_project_dir
+
+        prev_skills = [s for s in data.get("skills", []) if isinstance(s, str)]
+        track_all = bool(data.get("track_all_skills", False))
+        new_skills: List[str] = []
+        missing_skills: List[str] = []
+        if track_all:
+            active_skills = list(all_skills)
+            new_skills = [s for s in active_skills if s not in prev_skills]
+        else:
+            active_skills = [s for s in prev_skills if s in all_skills]
+            missing_skills = [s for s in prev_skills if s not in all_skills]
+
+        opts = InstallOptions(
+            agents=agents,
+            t3_providers=t3_providers,
+            scope=scope,
+            project_dir=project_dir,
+            home_dir=home_dir,
+            mode=str(data.get("mode", "copy" if os.name == "nt" else "symlink")),
+            fallback_copy=bool(data.get("fallback_copy", False)),
+            rule_mode=str(data.get("rule_mode", "managed")),
+            backup=bool(data.get("backup", True)),
+            skills=active_skills,
+            footer=str(data.get("footer", "always")),
+            git_policy=str(data.get("git_policy", "readonly")),
+            docs_auto=bool(data.get("docs_auto", True)),
+            dedupe_skills=str(data.get("dedupe_skills", "dedupe")),
+            dedupe_rules=str(data.get("dedupe_rules", "shared")),
+            claude_pointer=bool(data.get("claude_pointer", False)),
+            dry_run=args.dry_run,
+            uninstall=False,
+            yes=True,
+            interactive=False,
+            track_all_skills=track_all,
+            custom_home=custom_home,
+        )
+
+        print(f"=== clean-agents update ({scope}) ===")
+        print(f"Loaded state: {state_path}")
+        if new_skills:
+            print(f"Newly added skills to sync: {', '.join(new_skills)}")
+        if missing_skills:
+            print(f"Note: skipped removed skill(s) no longer in repo: {', '.join(missing_skills)}")
+
+        assembled = assemble_rules(repo_root, opts.footer, opts.git_policy, opts.docs_auto)
+        plan = build_plan(opts)
+        print_summary(plan, opts, repo_root, assembled)
+
+        if opts.dry_run:
+            print("\nDry run complete. No files were changed.")
+            continue
+
+        rc = apply_plan(plan, opts, repo_root, assembled)
+        if rc != 0:
+            return rc
+
+    return 0
+
+
+def parse_skill_metadata(skill_md: Path) -> Tuple[str, str]:
+    """Extract YAML frontmatter name and description from a SKILL.md file (stdlib only)."""
+    lines = skill_md.read_text(encoding="utf-8").splitlines()
+    if not lines or lines[0].strip() != "---":
+        return skill_md.parent.name, ""
+
+    end_idx = None
+    for idx in range(1, len(lines)):
+        if lines[idx].strip() == "---":
+            end_idx = idx
+            break
+    if end_idx is None:
+        return skill_md.parent.name, ""
+
+    fm_lines = lines[1:end_idx]
+    data: Dict[str, str] = {}
+    i = 0
+    while i < len(fm_lines):
+        raw = fm_lines[i]
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("#") or raw[0].isspace() or ":" not in raw:
+            i += 1
+            continue
+        key, raw_val = raw.split(":", 1)
+        key = key.strip()
+        val = raw_val.strip()
+        if val in {">", ">-", "|", "|-"}:
+            style = val[0]
+            block: List[str] = []
+            i += 1
+            while i < len(fm_lines):
+                nxt = fm_lines[i]
+                if not nxt.strip():
+                    block.append("")
+                    i += 1
+                    continue
+                if not nxt[0].isspace():
+                    break
+                block.append(nxt.strip())
+                i += 1
+            data[key] = " ".join(p for p in block if p) if style == ">" else "\n".join(block).strip()
+            continue
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in {'"', "'"}:
+            inner = val[1:-1]
+            if val[0] == '"':
+                inner = inner.replace('\\"', '"').replace("\\\\", "\\")
+            else:
+                inner = inner.replace("''", "'")
+            data[key] = inner
+        else:
+            data[key] = val
+        i += 1
+
+    return data.get("name", skill_md.parent.name).strip(), data.get("description", "").strip()
+
+
+def run_doctor(home_dir: Path, project_dir: Path) -> int:
+    """Read-only environment audit for installed rules, skills, duplicates, and budgets."""
+    issues = 0
+    warnings = 0
+
+    print("=== clean-agents doctor (read-only audit) ===")
+    print(f"Home dir:    {home_dir}")
+    print(f"Project dir: {project_dir}")
+
+    # 1. Inspect installed rule files
+    rule_candidates = [
+        ("Antigravity global", home_dir / ".gemini" / "AGENTS.md"),
+        ("Antigravity/Gemini global", home_dir / ".gemini" / "GEMINI.md"),
+        ("Antigravity config global", home_dir / ".gemini" / "config" / "AGENTS.md"),
+        ("Antigravity config global", home_dir / ".gemini" / "config" / "GEMINI.md"),
+        ("Claude Code global", home_dir / ".claude" / "CLAUDE.md"),
+        ("Codex global", home_dir / ".codex" / "AGENTS.md"),
+        ("Project root", project_dir / "AGENTS.md"),
+        ("Project Claude Code", project_dir / "CLAUDE.md"),
+        ("Project Gemini CLI", project_dir / "GEMINI.md"),
+    ]
+    print("\n1. Installed rule files:")
+    found_rules = False
+    for label, path in rule_candidates:
+        if not path.is_file():
+            continue
+        found_rules = True
+        text = path.read_text(encoding="utf-8")
+        b = len(text.encode("utf-8"))
+        lc = len(text.splitlines())
+        tags: List[str] = []
+        if BEGIN_MARKER in text and END_MARKER in text:
+            tags.append("managed")
+        if "@AGENTS.md" in text and path.name == "CLAUDE.md":
+            tags.append("@AGENTS.md pointer")
+        tag_str = f" [{', '.join(tags)}]" if tags else ""
+        print(f"  - {path} ({label}): {lc} lines, {b} B{tag_str}")
+    if not found_rules:
+        print("  (none found in standard global or project paths)")
+
+    # 2. Inspect installed skill directories (symlink vs copy + broken symlinks)
+    skill_dir_candidates = [
+        ("Global shared", home_dir / ".agents" / "skills"),
+        ("Antigravity global", home_dir / ".gemini" / "config" / "skills"),
+        ("Gemini CLI global", home_dir / ".gemini" / "skills"),
+        ("Claude Code global", home_dir / ".claude" / "skills"),
+        ("Codex legacy global", home_dir / ".codex" / "skills"),
+        ("Cursor global", home_dir / ".cursor" / "skills"),
+        ("Project shared", project_dir / ".agents" / "skills"),
+        ("Project Claude Code", project_dir / ".claude" / "skills"),
+        ("Project Cursor", project_dir / ".cursor" / "skills"),
+        ("Project Gemini CLI", project_dir / ".gemini" / "skills"),
+    ]
+    print("\n2. Installed skill directories:")
+    installed_by_dir: Dict[Path, List[str]] = {}
+    found_skill_dirs = False
+    for label, sdir in skill_dir_candidates:
+        if not sdir.is_dir():
+            continue
+        entries = sorted(p for p in sdir.iterdir() if p.is_dir() or p.is_symlink())
+        if not entries:
+            continue
+        found_skill_dirs = True
+        installed_by_dir[sdir] = [e.name for e in entries]
+        print(f"  - {sdir} ({label}): {len(entries)} item(s)")
+        for entry in entries:
+            if entry.is_symlink():
+                raw_target = os.readlink(entry)
+                if not entry.exists():
+                    print(f"      ! {entry.name}: BROKEN SYMLINK -> {raw_target}")
+                    issues += 1
+                else:
+                    print(f"      * {entry.name}: symlink -> {entry.resolve()}")
+            elif (entry / MANAGED_SKILL_MARKER).is_file():
+                print(f"      * {entry.name}: copy (clean-agents)")
+            else:
+                print(f"      * {entry.name}: copy/dir (unmanaged)")
+    if not found_skill_dirs:
+        print("  (none found in standard global or project skill directories)")
+
+    # 3. Duplicate skill-loading check per agent
+    print("\n3. Duplicate skill-loading audit:")
+    dup_found = False
+    for scope_name in ("global", "project"):
+        for agent in ("antigravity", "claude", "codex", "cursor", "gemini"):
+            _, _, _, scanned_skills, _ = get_agent_paths(agent, scope_name, home_dir, project_dir, ())
+            skill_locations: Dict[str, List[Path]] = {}
+            for sdir in scanned_skills:
+                for sk_name in installed_by_dir.get(sdir, []):
+                    skill_locations.setdefault(sk_name, []).append(sdir)
+            dups = {k: v for k, v in skill_locations.items() if len(v) > 1}
+            if dups:
+                dup_found = True
+                warnings += 1
+                dirs_involved = sorted({str(p) for paths in dups.values() for p in paths})
+                names = ", ".join(sorted(dups.keys()))
+                print(
+                    f"  ! {AGENT_LABELS[agent]} ({scope_name}): {len(dups)} duplicate skill(s) [{names}] "
+                    f"across {', '.join(dirs_involved)}"
+                )
+    if not dup_found:
+        print("  OK: no duplicate skill loading detected across scanned agent paths.")
+
+    # 4. Codex cumulative 32 KiB AGENTS.md chain audit
+    print("\n4. Codex cumulative AGENTS.md chain (32 KiB / 32,768 B cap):")
+    codex_chain: List[Path] = []
+    for gpath in (home_dir / ".codex" / "AGENTS.md", home_dir / ".codex" / "AGENTS.override.md"):
+        if gpath.is_file():
+            codex_chain.append(gpath)
+    if project_dir.is_dir():
+        for candidate in sorted(project_dir.rglob("AGENTS.md")):
+            rel_parts = candidate.relative_to(project_dir).parts
+            if any(part in DOCTOR_IGNORED_DIRS for part in rel_parts):
+                continue
+            if candidate.is_file() and candidate not in codex_chain:
+                codex_chain.append(candidate)
+
+    total_codex_bytes = 0
+    for cpath in codex_chain:
+        b = len(cpath.read_bytes())
+        total_codex_bytes += b
+        print(f"  - {cpath}: {b} B")
+    codex_rem = CODEX_CUMULATIVE_AGENTS_BYTES - total_codex_bytes
+    codex_pct = (codex_rem / CODEX_CUMULATIVE_AGENTS_BYTES) * 100
+    if total_codex_bytes > CODEX_CUMULATIVE_AGENTS_BYTES:
+        print(
+            f"  ! OVER LIMIT: {total_codex_bytes} / {CODEX_CUMULATIVE_AGENTS_BYTES} B "
+            f"(exceeds Codex cumulative cap by {-codex_rem} B)"
+        )
+        issues += 1
+    else:
+        print(
+            f"  Total: {total_codex_bytes} / {CODEX_CUMULATIVE_AGENTS_BYTES} B "
+            f"(remaining headroom: {codex_rem} B, {codex_pct:.1f}%)"
+        )
+
+    # 5. Claude Code 1% skill listing budget audit (~2,000 tokens on 200K context)
+    print("\n5. Claude Code 1% skill listing budget (~2,000 est. tokens on 200K context):")
+    claude_dirs = [home_dir / ".claude" / "skills", project_dir / ".claude" / "skills"]
+    claude_skills: Dict[str, Tuple[Path, str]] = {}
+    for cdir in claude_dirs:
+        if not cdir.is_dir():
+            continue
+        for entry in sorted(cdir.iterdir()):
+            skill_md = entry / "SKILL.md"
+            if skill_md.is_file():
+                try:
+                    sname, desc = parse_skill_metadata(skill_md)
+                except OSError as exc:
+                    print(f"  ! Unreadable skill file {skill_md}: {exc}")
+                    warnings += 1
+                    continue
+                claude_skills[sname] = (skill_md, desc)
+
+    all_installed_skills: Dict[str, Tuple[Path, str]] = {}
+    for sdir in installed_by_dir:
+        for entry in sorted(sdir.iterdir()):
+            skill_md = entry / "SKILL.md"
+            if skill_md.is_file():
+                try:
+                    sname, desc = parse_skill_metadata(skill_md)
+                except OSError as exc:
+                    print(f"  ! Unreadable skill file {skill_md}: {exc}")
+                    warnings += 1
+                    continue
+                all_installed_skills.setdefault(sname, (skill_md, desc))
+
+    def report_listing(label: str, items: Dict[str, Tuple[Path, str]], enforce: bool) -> None:
+        nonlocal issues, warnings
+        if not items:
+            print(f"  - {label}: 0 skills installed")
+            return
+        total_bytes = 0
+        over_warn: List[str] = []
+        over_hard: List[str] = []
+        for sname, (_, desc) in sorted(items.items()):
+            total_bytes += len(f"{sname}: {desc}\n".encode("utf-8"))
+            if len(desc) > CLAUDE_SKILL_DESC_HARD_CAP:
+                over_hard.append(f"{sname} ({len(desc)} chars)")
+            elif len(desc) > CLAUDE_SKILL_DESC_WARN_LEN:
+                over_warn.append(f"{sname} ({len(desc)} chars)")
+        est_tok = math.ceil(total_bytes / 4)
+        rem_tok = CLAUDE_SKILL_LISTING_TOKEN_BUDGET - est_tok
+        rem_pct = (rem_tok / CLAUDE_SKILL_LISTING_TOKEN_BUDGET) * 100
+        status = "OVER BUDGET" if est_tok > CLAUDE_SKILL_LISTING_TOKEN_BUDGET else "OK"
+        print(
+            f"  - {label}: {len(items)} skill(s), {total_bytes} B (~{est_tok} / {CLAUDE_SKILL_LISTING_TOKEN_BUDGET} tok, "
+            f"headroom: ~{rem_tok} tok, {rem_pct:.1f}%) [{status}]"
+        )
+        if enforce and est_tok > CLAUDE_SKILL_LISTING_TOKEN_BUDGET:
+            issues += 1
+        if over_hard:
+            print(f"      ! Exceeds Claude {CLAUDE_SKILL_DESC_HARD_CAP}-char cap: {', '.join(over_hard)}")
+            if enforce:
+                issues += 1
+        if over_warn:
+            print(f"      ! Exceeds {CLAUDE_SKILL_DESC_WARN_LEN}-char recommendation: {', '.join(over_warn)}")
+            if enforce:
+                warnings += 1
+
+    report_listing("Claude Code active skills (~/.claude + project .claude)", claude_skills, enforce=True)
+    if len(all_installed_skills) != len(claude_skills):
+        report_listing("All unique installed skills across agents", all_installed_skills, enforce=False)
+
+    print("")
+    if issues:
+        print(f"Doctor finished with {issues} issue(s) and {warnings} warning(s).")
+        return 1
+    print(f"Doctor OK: 0 issues, {warnings} warning(s).")
     return 0
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Install or uninstall clean-agents rules and skills across coding agents."
+        description="Install, audit (--doctor), or uninstall clean-agents rules and skills across coding agents."
     )
     parser.add_argument("--agents", help=f"Comma-separated targets ({','.join(AGENT_ORDER)}, or all).")
     parser.add_argument("--t3-providers", help="Comma-separated T3 Code providers (codex, claude).")
@@ -1256,6 +1839,20 @@ def build_arg_parser() -> argparse.ArgumentParser:
         action="store_false",
         help="Skip .bak backup when overwriting existing rule files.",
     )
+    pointer_group = parser.add_mutually_exclusive_group()
+    pointer_group.add_argument(
+        "--claude-pointer",
+        dest="claude_pointer",
+        action="store_true",
+        default=None,
+        help="Write a 1-line '@AGENTS.md' pointer at the top of CLAUDE.md instead of duplicating rules.",
+    )
+    pointer_group.add_argument(
+        "--no-claude-pointer",
+        dest="claude_pointer",
+        action="store_false",
+        help="Write full rules into CLAUDE.md instead of an '@AGENTS.md' pointer.",
+    )
     parser.add_argument("--skills", help="Comma-separated skill names, 'all', or 'none'.")
     parser.add_argument("--footer", choices=["always", "triggered"], help="Safeguard footer mode.")
     parser.add_argument(
@@ -1278,8 +1875,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
         choices=["shared", "keep"],
         help="Overlapping rule file resolution strategy.",
     )
+    parser.add_argument("--update", action="store_true", help="Re-render rules and re-sync skills from saved install state.")
+    parser.add_argument("--doctor", action="store_true", help="Run a read-only audit of installed paths, duplicates, and budgets.")
     parser.add_argument("--dry-run", action="store_true", help="Preview changes without modifying files.")
-    parser.add_argument("--uninstall", action="store_true", help="Remove managed blocks and clean-agents skills.")
+    parser.add_argument("--uninstall", action="store_true", help="Remove managed blocks, clean-agents skills, and saved state.")
     parser.add_argument("--print-rules", action="store_true", help="Print assembled rules to stdout and exit.")
     parser.add_argument("-y", "--yes", action="store_true", help="Skip interactive prompts and apply defaults.")
     return parser
@@ -1305,6 +1904,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     home_dir = args.home_dir.resolve() if args.home_dir else Path.home().resolve()
     default_project_dir = Path.cwd().resolve()
 
+    if args.doctor:
+        project_dir = args.project_dir.resolve() if args.project_dir else default_project_dir
+        return run_doctor(home_dir, project_dir)
+
+    if args.update:
+        return run_update(args, repo_root, all_skills, home_dir, default_project_dir)
+
     non_interactive = args.yes or (args.dry_run and args.agents is not None)
     if non_interactive:
         if not args.agents:
@@ -1316,6 +1922,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         mode = args.mode or ("copy" if os.name == "nt" else "symlink")
         rule_mode = args.rule_mode or "managed"
         backup = True if args.backup is None else args.backup
+        track_all_skills = args.skills is None or args.skills.strip().lower() == "all"
         skills = parse_skills_arg(args.skills, all_skills) if args.skills else list(all_skills)
         opts = InstallOptions(
             agents=agents,
@@ -1333,10 +1940,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             docs_auto=(args.docs_auto or "enabled") == "enabled",
             dedupe_skills=args.dedupe_skills or "dedupe",
             dedupe_rules=args.dedupe_rules or "shared",
+            claude_pointer=bool(args.claude_pointer) if args.claude_pointer is not None else False,
             dry_run=args.dry_run,
             uninstall=args.uninstall,
             yes=args.yes,
             interactive=False,
+            track_all_skills=track_all_skills,
+            custom_home=args.home_dir is not None,
         )
     else:
         opts = gather_interactive_options(args, all_skills, home_dir, default_project_dir)

@@ -45,7 +45,18 @@ if (-not $py) {
     exit 1
 }
 
-$runArgs = @($py.PrefixArgs) + @($Installer) + @($args)
+$forwarded = @()
+foreach ($arg in $args) {
+    switch -Exact (([string]$arg).ToLowerInvariant()) {
+        "-update"    { $forwarded += "--update" }
+        "-doctor"    { $forwarded += "--doctor" }
+        "-dryrun"    { $forwarded += "--dry-run" }
+        "-uninstall" { $forwarded += "--uninstall" }
+        default      { $forwarded += $arg }
+    }
+}
+
+$runArgs = @($py.PrefixArgs) + @($Installer) + $forwarded
 $ErrorActionPreference = "Continue"
 & $py.Source @runArgs
 exit $LASTEXITCODE

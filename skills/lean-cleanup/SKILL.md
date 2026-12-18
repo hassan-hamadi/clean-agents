@@ -1,33 +1,21 @@
 ---
 name: lean-cleanup
-description: "Audit changed files and diffs to revert drive-by edits, remove dead code and temporary scaffolding, eliminate silent error swallowing, and simplify bloated implementations while preserving verified behavior. Use after substantial feature work, messy debugging, or refactors before wrapping up. Do NOT use on early greenfield work before an end-to-end path runs, or for unrelated repo-wide reformatting."
+description: "Use after substantial edits or messy debugging to strip dead code, drive-by changes, and silent error swallowing while preserving behavior. Do NOT use before an end-to-end path works or for repo-wide reformatting."
 ---
 
 # Lean Cleanup
 
-Tighten the diff after getting a feature working so only clean, necessary, in-scope code ships.
+## Hard Rules (Read First)
+- **ALWAYS** verify baseline tests or entry-point checks pass before removing or refactoring code, and re-run the exact same checks afterward.
+- **ALWAYS** use read-only git commands (`git status`, `git diff`, `git diff --stat`) unless write commands are allowed by the active git policy.
+- **ALWAYS** run the bundled deterministic diff checker via `python3 scripts/check_diff.py --help` and execute it from the skill directory instead of reading its source code into context.
+- **NEVER** leave unrelated drive-by edits, formatting churn, unused imports/helpers, debug logs, or speculative hooks in the diff.
+- **NEVER** leave broad silent error-swallowing handlers (`except: pass`, `except Exception: pass`, empty `catch {}`); use narrow exception types or explicit error reporting.
+- **NEVER** delete comments that document real constraints, invariants, or non-obvious decisions; remove only comments that narrate obvious syntax.
 
-## Git Safety Check
-Use read-only git commands (`git status`, `git diff`, `git diff --stat`) to inspect workspace changes when inside a git repository. Follow the active git policy before running any git write command.
-
-## Step 1: Verify Baseline Before Cleanup
-Run the normal tests, validator, or entry-point command before removing or refactoring anything. Record the passing baseline so you can confirm cleanup does not alter intended behavior.
-
-## Step 2: Audit Scope and Revert Drive-By Edits
-Inspect every modified file and diff hunk against the original request:
-- Revert accidental formatting churn, unrelated renames, or edits in files outside the task scope.
-- Remove speculative hooks, unused config options, or future-proofing not requested for the current milestone.
-
-## Step 3: Strip Dead Code and Premature Abstractions
-Check all touched files for:
-- Unused imports, variables, parameters, helper functions, and dead branches.
-- Leftover debug logs, temporary files, scratch comments, and commented-out code blocks.
-- Over-engineered wrappers (single-use helper classes, pass-through layers, premature base classes) that obscure simple control flow. Inline or simplify them when direct code is clearer.
-
-## Step 4: Remove Silent Error Swallowing and Comment Noise
-- Audit every `try/except`, `try/catch`, or error branch you added or touched.
-- Replace broad catch-all handlers (`except Exception: pass`, empty `catch {}`, silent default returns that hide failures) with narrow exception types, explicit error reporting, or clean propagation.
-- Keep comments strictly for constraints, invariants, and non-obvious decisions. Delete comments that merely narrate obvious syntax.
-
-## Step 5: Re-Verify Behavior After Cleanup
-Re-run the exact checks from Step 1 (plus any linter or validator in the repo). Confirm behavior is unchanged, then summarize briefly what was removed or simplified.
+## Cleanup Procedure
+1. **Confirm Baseline:** Run existing tests, validators, or entry-point commands and record passing results.
+2. **Run Deterministic Diff Scan:** Execute `python3 <skill-dir>/scripts/check_diff.py --help` (once if needed) and run `check_diff.py` in the target repo (defaults to unstaged diff; pass `--staged` for staged changes or `--base <ref>` for branch/commit ranges such as `--base main` or `--base HEAD~3`) to catch added em dashes, `SAFEGUARD-OMITTED` markers, placeholder strings outside test files, and broad error-swallowing blocks.
+3. **Audit Scope:** Inspect `git status` and `git diff` against the original request; revert any drive-by edits outside scope.
+4. **Simplify and Tighten:** Strip dead code, leftover temp files, and single-use pass-through abstractions; replace silent catch-alls with explicit handling.
+5. **Re-Verify:** Re-run the exact Step 1 checks and `check_diff.py`, confirm exit code 0, and summarize briefly what was removed or simplified.
